@@ -43,6 +43,7 @@ describe('shared bridge core', () => {
     expect(code).toContain('__OUMV_REACT_BRIDGE_INSTALLED__');
     expect(code).toContain(NEXT_BRIDGE_ENDPOINT);
     expect(code).toContain('EventSource');
+    expect(code).toContain("addEventListener('command'");
     expect(code).toContain('register');
     expect(code).not.toContain('import.meta');
     for (const marker of SHARED_MARKERS) expect(code).toContain(marker);

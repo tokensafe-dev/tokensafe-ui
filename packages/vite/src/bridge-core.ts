@@ -135,9 +135,11 @@ function nextTransport(endpoint: string): string {
     try { if (stream) stream.close(); } catch (e) {}
     try {
       stream = new EventSource(bridgeUrl(''));
-      stream.onmessage = function (ev) {
+      // The broker sends named events ('event: command'): EventSource routes
+      // those to addEventListener listeners only, never to onmessage.
+      stream.addEventListener('command', function (ev) {
         try { handleCommand(JSON.parse(ev.data)); } catch (e) {}
-      };
+      });
       stream.onerror = function () {
         // EventSource reconnects on its own; a closed stream means the dev
         // server restarted, so re-register with exponential backoff.
