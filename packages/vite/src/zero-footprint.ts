@@ -14,6 +14,12 @@ export interface ZeroFootprintViteOptions {
   sessionToken?: string;
   enableRpc?: boolean;
   framework?: TokensafeFrameworkMode;
+  /**
+   * OUMV §8.5 read-only deployment: write methods stay unregistered and the
+   * handshake advertises `capabilities.readOnly`. `tokensafe dev` sets this
+   * from the license tier through TOKENSAFE_OUMV_READ_ONLY.
+   */
+  readOnly?: boolean;
   log?: boolean;
 }
 
@@ -41,6 +47,7 @@ export async function startZeroFootprintViteServer(
     enableRpc: options.enableRpc,
     sessionToken: options.sessionToken,
     ...(options.framework ? { framework: options.framework } : {}),
+    ...(options.readOnly ? { readOnly: true } : {}),
   });
 
   const serverConfig: InlineConfig['server'] = {};

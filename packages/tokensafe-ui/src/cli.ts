@@ -202,12 +202,18 @@ export async function runCli(argv = process.argv): Promise<void> {
       const host = flags['host'] === 'true' ? true : flags['host'];
       const open = flags['open'] === 'true';
       const framework = flags['framework'] === 'vue' ? 'vue' : flags['framework'] === 'react' ? 'react' : undefined;
+      // The read-only profile is a process-start decision. `tokensafe dev` passes
+      // it as the env switch so older engines stay compatible.
+      const readOnly =
+        flags['read-only'] === 'true' ||
+        ['1', 'true', 'yes', 'on'].includes(String(process.env.TOKENSAFE_OUMV_READ_ONLY || '').trim().toLowerCase());
       const server = await startZeroFootprintViteServer({
         rootDir,
         port: Number.isFinite(port) ? port : undefined,
         host,
         open,
         framework,
+        readOnly,
       });
       await new Promise<void>((resolve) => {
         const shutdown = async () => {
