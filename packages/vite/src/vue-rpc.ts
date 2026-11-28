@@ -1015,6 +1015,9 @@ function workspaceDigest(rootDir: string): string {
 
         const page = pageSlice(traces.slice().reverse(), params?.limit, params?.cursor);
         const data = {
+          // §4.1/§7.4: L4 is the browser evidence channel — say whether a page
+          // answered, so a trace-less result is never mistaken for an idle app.
+          browserConnected: isBrowserConnected(),
           traces: page.page,
           count: page.page.length,
           total: traces.length,

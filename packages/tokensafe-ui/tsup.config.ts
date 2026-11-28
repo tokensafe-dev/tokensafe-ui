@@ -12,6 +12,7 @@ export default defineConfig({
     'src/patcher.ts',
     'src/testing.ts',
     'src/vite.ts',
+    'src/next.ts',
     'src/mcp.ts',
     'src/cli.ts',
   ],

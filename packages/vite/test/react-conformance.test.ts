@@ -132,6 +132,12 @@ describe('@tokensafe-ui/vite React Adapter — OUMV fixture certification', () =
       renameSource: 'src/RenameSource.tsx',
       renameTarget: 'src/RenameTarget.tsx',
       renameVersion: sha(RENAME_SOURCE),
+      // fixtures v12 batch cases: without these the marker substitution turns
+      // both edit paths into the string "undefined" and the atomicity case
+      // reports a duplicate-path validation error instead of a syntax error.
+      batchFileA: 'src/BatchA.tsx',
+      batchFileB: 'src/BatchB.tsx',
+      batchContent: 'export const batch = 7;\n',
     };
   }
 

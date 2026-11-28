@@ -2,9 +2,9 @@
   "adapterName": "frontend/vue",
   "framework": "vue",
   "specVersion": "1.6.0",
-  "fixtureVersion": 13,
-  "total": 44,
-  "passed": 44,
+  "fixtureVersion": 15,
+  "total": 47,
+  "passed": 47,
   "failed": 0,
   "skipped": 0,
   "attainedLevel": 3,
@@ -233,14 +233,29 @@
       "id": "expired-session-is-rejected",
       "level": 3,
       "status": "passed"
+    },
+    {
+      "id": "browser-observe-l1-lists-elements",
+      "level": 2,
+      "status": "passed"
+    },
+    {
+      "id": "browser-verify-dispatches-a-dom-action",
+      "level": 2,
+      "status": "passed"
+    },
+    {
+      "id": "browser-l4-records-dom-traces",
+      "level": 3,
+      "status": "passed"
     }
   ],
-  "generatedAt": "2026-11-28T03:49:26.059Z",
+  "generatedAt": "2026-11-28T14:14:17.804Z",
   "environment": {
     "transport": "http",
     "profile": "frontend",
-    "node": "v24.14.0",
     "browser": "chrome (headless)",
+    "node": "v24.14.0",
     "vite": "dev server via vite createServer",
     "note": "real browser tab connected: verify dispatches to the registered Vue store and L4 traces come from the bridge"
   }

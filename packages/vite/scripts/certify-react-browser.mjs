@@ -104,6 +104,9 @@ try {
     renameSource: 'src/RenameSource.jsx',
     renameTarget: 'src/RenameTarget.jsx',
     renameVersion: sha(renameSource),
+    // fixtures v15: the live element and action the browser cases drive
+    browserTarget: process.env.OUMV_CERT_BROWSER_TARGET || 'probe-btn',
+    browserAction: 'click',
   };
   const markersFile = path.join(os.tmpdir(), `oumv-browser-markers-${process.pid}.json`);
   fs.writeFileSync(markersFile, JSON.stringify(markers, null, 2));
@@ -135,6 +138,7 @@ try {
     reportPath,
     '--min-level',
     '1',
+    '--browser',
     '--timeout',
     process.env.OUMV_CERT_TIMEOUT || '30000',
   ]);
