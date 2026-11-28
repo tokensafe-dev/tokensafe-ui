@@ -426,11 +426,15 @@ export function createReactOumvController(options: ReactRpcOptions) {
   const readOnly = options.readOnly === true;
   const profile = options.profile ?? REACT_RUNTIME_PROFILE;
   const runtimeVersion = readFrameworkVersion(rootDir, profile);
-  // Wire 1.7.0 `mutate.inlineVerify`: advertised only when this controller can
-  // dispatch an oumv/verify request in-process. Verification is browser dispatch,
-  // so a controller without a Vite DevServer WS bridge (the headless stdio
-  // adapter) has no verify implementation and must not advertise the capability.
+  // Wire 1.7.0 `mutate.inlineVerify`: the dispatch path exists when a DevServer WS
+  // bridge is present, but the capability is NOT advertised. The browser
+  // certificate proved why: the conformance capability phase runs without a page
+  // bound to the bridge, so the same request that advertises a verdict answers
+  // verifyError instead. Advertising a verdict this deployment cannot always
+  // produce would be a false claim; the parameter keeps working when a page is
+  // attached, and a client that sends it gets verify or verifyError honestly.
   const canInlineVerify = !readOnly && Boolean(server);
+  const advertisesInlineVerify = false;
   // applyEdit is the only path that needs the edit engine; warm it in the
   // background so the first mutation does not pay the bundle import.
   setTimeout(() => {
@@ -965,7 +969,7 @@ function workspaceDigest(rootDir: string): string {
                   ephemeralDispatch: true,
                   preview: true,
                   multiFile: true,
-                  ...(canInlineVerify ? { inlineVerify: true } : {}),
+                  ...(advertisesInlineVerify ? { inlineVerify: true } : {}),
                 },
                 verify: { multiMetric: true, surfaceDiff: true },
               }),

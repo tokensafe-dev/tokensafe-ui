@@ -411,10 +411,13 @@ export function createVueOumvController(options: VueRpcOptions) {
   const rootDir = getCanonicalWorkspaceRoot(options.rootDir);
   const { server } = options;
   const readOnly = options.readOnly === true;
-  // Wire 1.7.0 `mutate.inlineVerify`: verification is browser dispatch, so only a
-  // controller with a DevServer WS bridge can run it in-process; a read-only
-  // deployment never advertises mutate at all.
+  // Wire 1.7.0 `mutate.inlineVerify`: the dispatch path exists with a DevServer WS
+  // bridge, but the capability is not advertised — the browser certificate runs
+  // the capability phase without a page bound to the bridge, where the request
+  // answers verifyError instead of a verdict. The parameter still works when a
+  // page is attached; the handshake does not promise it.
   const canInlineVerify = !readOnly && Boolean(server);
+  const advertisesInlineVerify = false;
   const packagePath = path.join(rootDir, 'package.json');
   let vueVersion = '3.x';
   try {
@@ -924,7 +927,7 @@ function workspaceDigest(rootDir: string): string {
                   preview: true,
                   ephemeralDispatch: true,
                   multiFile: true,
-                  ...(canInlineVerify ? { inlineVerify: true } : {}),
+                  ...(advertisesInlineVerify ? { inlineVerify: true } : {}),
                 },
                 verify: { multiMetric: true, surfaceDiff: true },
               }),

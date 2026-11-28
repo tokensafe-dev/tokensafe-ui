@@ -137,11 +137,15 @@ describe('@tokensafe-ui/vite - OUMV wire 1.7.0', () => {
     expect(fs.readFileSync(file, 'utf-8')).toBe('export const alpha = 9;\n');
   });
 
-  it('advertises mutate.inlineVerify with a DevServer bridge and returns the verify result', async () => {
+  it('keeps mutate.inlineVerify unadvertised even with a bridge, and still honours the parameter', async () => {
+    // The browser certificate runs the capability phase without a page bound to the
+    // bridge, where the same request answers verifyError instead of a verdict — so
+    // the handshake must not promise it. The parameter itself works once a page
+    // is attached.
     const bridge = fakeBridge({ verify: 'passed' });
     const controller = createReactOumvController({ rootDir: tmpDir, server: bridge.server });
     const hs = await controller.handleRpcPayload({ id: 1, method: 'oumv/handshake' });
-    expect(hs.body.result.capabilities.mutate.inlineVerify).toBe(true);
+    expect(hs.body.result.capabilities.mutate.inlineVerify).toBeUndefined();
     announceBrowser(bridge);
 
     const applied = await controller.handleRpcPayload({
