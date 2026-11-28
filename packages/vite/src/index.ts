@@ -7,5 +7,7 @@ export * from './next-bridge.js';
 export * from './react-rpc.js';
 export * from './vue-bridge.js';
 export * from './vue-rpc.js';
+export * from './solid-bridge.js';
+export * from './solid-rpc.js';
 export * from './runtime-store.js';
 export * from './zero-footprint.js';

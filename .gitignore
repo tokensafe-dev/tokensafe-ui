@@ -132,5 +132,9 @@ certification/app/src/DeleteTarget.jsx
 certification/app/src/SymbolTarget.jsx
 certification/app-vue/src/RenameTarget.js
 certification/app-vue/src/SymbolTarget.vue
+certification/app-solid/src/RenameTarget.jsx
+certification/app-solid/src/DeleteTarget.jsx
+certification/app-solid/src/SymbolTarget.jsx
+certification/app-solid/src/.EditTarget.jsx.bak.*
 # Benchmark harness scratch copies
 .bench-tmp-*/

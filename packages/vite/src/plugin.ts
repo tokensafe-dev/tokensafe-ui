@@ -16,6 +16,13 @@ import {
 } from './react-bridge.js';
 import { createReactOumvController } from './react-rpc.js';
 import {
+  SOLID_BRIDGE_PUBLIC_PATH,
+  SOLID_BRIDGE_VIRTUAL_ID,
+  SOLID_PACKAGE_NAME,
+  getSolidBridgeClientCode,
+} from './solid-bridge.js';
+import { createSolidOumvController } from './solid-rpc.js';
+import {
   VUE_BRIDGE_PUBLIC_PATH,
   VUE_BRIDGE_VIRTUAL_ID,
   getVueBridgeClientCode,
@@ -30,7 +37,7 @@ import {
 
 const SERVER_ATTACHED_SYM = Symbol.for('tokensafe.oumv.attached');
 
-export type TokensafeFrameworkMode = 'auto' | 'tokensafe-ui' | 'react' | 'vue';
+export type TokensafeFrameworkMode = 'auto' | 'tokensafe-ui' | 'react' | 'vue' | 'solid';
 
 export interface TokensafeUiPluginOptions {
   enableRpc?: boolean;
@@ -48,8 +55,8 @@ export interface TokensafeUiPluginOptions {
 export function resolveFrameworkMode(
   rootDir: string,
   requested: TokensafeFrameworkMode = 'auto'
-): 'tokensafe-ui' | 'react' | 'vue' {
-  if (requested === 'react' || requested === 'tokensafe-ui' || requested === 'vue') {
+): 'tokensafe-ui' | 'react' | 'vue' | 'solid' {
+  if (requested === 'react' || requested === 'tokensafe-ui' || requested === 'vue' || requested === 'solid') {
     return requested;
   }
   try {
@@ -62,6 +69,11 @@ export function resolveFrameworkMode(
       // adds this plugin must NOT be JSX-rewritten into tokensafe-ui's own h().
       if (allDeps.react || allDeps['react-dom'] || allDeps.next) {
         return 'react';
+      }
+      // solid-js first: a Solid Start app never depends on Vue, but a mixed
+      // monorepo package could list both and Solid's JSX must win over Vue.
+      if (allDeps[SOLID_PACKAGE_NAME]) {
+        return 'solid';
       }
       if (allDeps.vue || allDeps.nuxt) {
         return 'vue';
@@ -83,7 +95,7 @@ export function tokensafeUi(options: TokensafeUiPluginOptions = {}): Plugin {
   const sessionToken = options.sessionToken || crypto.randomBytes(16).toString('hex');
   const readOnly = options.readOnly === true;
   let latestLiveSnapshot = 'view: empty\nelements: []';
-  let resolvedMode: 'tokensafe-ui' | 'react' | 'vue' = resolveFrameworkMode(process.cwd(), options.framework);
+  let resolvedMode: 'tokensafe-ui' | 'react' | 'vue' | 'solid' = resolveFrameworkMode(process.cwd(), options.framework);
   let isServeCommand = true;
 
   return {
@@ -99,6 +111,7 @@ export function tokensafeUi(options: TokensafeUiPluginOptions = {}): Plugin {
       if (!isServeCommand) return null;
       if (resolvedMode === 'react' && id === REACT_BRIDGE_PUBLIC_PATH) return REACT_BRIDGE_VIRTUAL_ID;
       if (resolvedMode === 'vue' && id === VUE_BRIDGE_PUBLIC_PATH) return VUE_BRIDGE_VIRTUAL_ID;
+      if (resolvedMode === 'solid' && id === SOLID_BRIDGE_PUBLIC_PATH) return SOLID_BRIDGE_VIRTUAL_ID;
       return null;
     },
 
@@ -106,6 +119,7 @@ export function tokensafeUi(options: TokensafeUiPluginOptions = {}): Plugin {
       if (!isServeCommand) return null;
       if (resolvedMode === 'react' && id === REACT_BRIDGE_VIRTUAL_ID) return getReactBridgeClientCode();
       if (resolvedMode === 'vue' && id === VUE_BRIDGE_VIRTUAL_ID) return getVueBridgeClientCode();
+      if (resolvedMode === 'solid' && id === SOLID_BRIDGE_VIRTUAL_ID) return getSolidBridgeClientCode();
       return null;
     },
 
@@ -118,17 +132,23 @@ export function tokensafeUi(options: TokensafeUiPluginOptions = {}): Plugin {
           ? REACT_BRIDGE_PUBLIC_PATH
           : resolvedMode === 'vue'
             ? VUE_BRIDGE_PUBLIC_PATH
-            : null;
+            : resolvedMode === 'solid'
+              ? SOLID_BRIDGE_PUBLIC_PATH
+              : null;
       if (!bridgePath || html.includes(bridgePath)) {
         return html;
       }
+      // Solid's collector installs a dev-build owner hook, so the bridge module
+      // has to evaluate before the app entry: module scripts run in document
+      // order, and head-prepend puts it ahead of the app's own <script>.
+      const injectTo = resolvedMode === 'solid' ? ('head-prepend' as const) : ('body' as const);
       return {
         html,
         tags: [
           {
             tag: 'script',
             attrs: { type: 'module', src: bridgePath },
-            injectTo: 'body' as const,
+            injectTo,
           },
         ],
       };
@@ -162,13 +182,19 @@ export function tokensafeUi(options: TokensafeUiPluginOptions = {}): Plugin {
       const rootDir = server.config?.root || process.cwd();
       resolvedMode = resolveFrameworkMode(rootDir, options.framework);
 
-      if (resolvedMode === 'react' || resolvedMode === 'vue') {
+      if (resolvedMode === 'react' || resolvedMode === 'vue' || resolvedMode === 'solid') {
         const controller =
           resolvedMode === 'react'
             ? createReactOumvController({ rootDir, sessionToken, server, readOnly })
-            : createVueOumvController({ rootDir, sessionToken, server, readOnly });
+            : resolvedMode === 'vue'
+              ? createVueOumvController({ rootDir, sessionToken, server, readOnly })
+              : createSolidOumvController({ rootDir, sessionToken, server, readOnly });
         const runtimeVersion =
-          resolvedMode === 'react' ? (controller as any).reactVersion : (controller as any).vueVersion;
+          resolvedMode === 'react'
+            ? (controller as any).reactVersion
+            : resolvedMode === 'vue'
+              ? (controller as any).vueVersion
+              : (controller as any).solidVersion;
 
         // §2.6 (wire 1.6.0): compile errors the dev server already observes —
         // including HMR reloads — flow on the push transports instead of only
@@ -355,8 +381,8 @@ export function tokensafeUi(options: TokensafeUiPluginOptions = {}): Plugin {
         return;
       }
 
-      // The native tokensafe-ui runtime owns this branch; React and Vue are
-      // handled above, so a framework app never evaluates the SolidJS core.
+      // The native tokensafe-ui runtime owns this branch; React, Vue and Solid
+      // are handled above, so a framework app never evaluates the SolidJS core.
 
       // Handle custom client snapshot events from browser HMR
       const handleSnapshot = (data: any) => {
@@ -816,6 +842,10 @@ export function tokensafeUi(options: TokensafeUiPluginOptions = {}): Plugin {
 
 export function tokensafeReact(options: Omit<TokensafeUiPluginOptions, 'framework'> = {}): Plugin {
   return tokensafeUi({ ...options, framework: 'react' });
+}
+
+export function tokensafeSolid(options: Omit<TokensafeUiPluginOptions, 'framework'> = {}): Plugin {
+  return tokensafeUi({ ...options, framework: 'solid' });
 }
 
 export const agentDom = tokensafeUi;

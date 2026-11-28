@@ -1,0 +1,10 @@
+{
+  "name": "oumv-solid-certification-app",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "description": "Minimal Solid app used to certify the Vite adapter in a real browser (registers a probe store, issues one fetch so L4 has a trace).",
+  "scripts": { "dev": "vite", "install:deps": "npm install" },
+  "dependencies": { "solid-js": "^1.9.20" },
+  "devDependencies": { "vite": "^6.0.7", "vite-plugin-solid": "^2.11.0" }
+}

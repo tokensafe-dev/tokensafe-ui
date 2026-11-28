@@ -13,8 +13,9 @@ const loadMcpTools = () => import('@tokensafe-ui/mcp');
 import { getCanonicalWorkspaceRoot, getGlobalContractsPath } from './runtime-store.js';
 import { applyEditBatch } from './batch-edit.js';
 import { isReadOnlyAbsentMethod } from './read-only.js';
+import { SOLID_PACKAGE_NAME } from './solid-bridge.js';
 
-function readSidecarContracts(rootDir: string): OumvContractRecord[] {
+function readSidecarContracts(rootDir: string, sourceAdapter: string): OumvContractRecord[] {
   const candidateFiles = [
     getGlobalContractsPath(rootDir),
     path.join(rootDir, '.tokensafe', 'contracts.json'),
@@ -48,7 +49,7 @@ function readSidecarContracts(rootDir: string): OumvContractRecord[] {
           ...(item.stateNotes ? { stateNotes: item.stateNotes } : {}),
           evidence: {
             provenance: 'contract',
-            sourceAdapter: 'tokensafe-ui-react-vite-sidecar',
+            sourceAdapter: `${sourceAdapter}-sidecar`,
             confidence: 'confirmed',
           },
         });
@@ -80,7 +81,7 @@ export interface ReactBridgeSurfaceItem {
 }
 
 export interface ReactBridgeSnapshot {
-  framework: 'react';
+  framework: 'react' | 'solid';
   route: string;
   title: string;
   elementCount: number;
@@ -101,7 +102,67 @@ export interface ReactRpcOptions {
   server?: ViteDevServer;
   /** §8.5: register only the read methods; mutating methods answer -32601. */
   readOnly?: boolean;
+  /**
+   * Framework identity override. Defaults to React; `createSolidOumvController`
+   * passes the Solid profile so both runtimes share this one JSON-RPC surface.
+   */
+  profile?: FrontendRuntimeProfile;
 }
+
+/**
+ * Identity of a JSX frontend runtime. Everything else in this controller is
+ * framework-neutral: observe/understand/getSource/applyEdit/verify operate on
+ * files and the browser bridge, never on React internals.
+ */
+export interface FrontendRuntimeProfile {
+  /** Snapshot/observe `framework` value. */
+  framework: 'react' | 'solid';
+  /** Human-facing name used in notes and messages (`React`, `Solid`). */
+  displayName: string;
+  /** Handshake `runtimeInfo.name` and `asOumvAdapter().name`. */
+  runtimeName: string;
+  /** Handshake `runtimeInfo.framework` label. */
+  runtimeLabel: string;
+  /** Evidence `sourceAdapter` stamped on every observed resource. */
+  sourceAdapter: string;
+  /** Vite HMR event prefix shared with the browser bridge. */
+  wsPrefix: string;
+  /** Default `handler` field on normalized traces. */
+  bridgeName: string;
+  /** Offline L0 note, framework-specific so React's wording stays unchanged. */
+  devServerNote: string;
+  /** package.json dependency key used to report the framework version. */
+  packageName: string;
+  /** Version reported when package.json does not name the framework. */
+  fallbackVersion: string;
+}
+
+export const REACT_RUNTIME_PROFILE: FrontendRuntimeProfile = {
+  framework: 'react',
+  displayName: 'React',
+  runtimeName: 'react',
+  runtimeLabel: 'React + Vite',
+  sourceAdapter: 'tokensafe-ui-react-vite',
+  wsPrefix: 'oumv:react',
+  bridgeName: 'react-bridge',
+  devServerNote:
+    'Vite React DevServer is online; open the app in a browser tab for live DOM/Fiber telemetry.',
+  packageName: 'react',
+  fallbackVersion: '18.x/19.x',
+};
+
+export const SOLID_RUNTIME_PROFILE: FrontendRuntimeProfile = {
+  framework: 'solid',
+  displayName: 'Solid',
+  runtimeName: 'solid',
+  runtimeLabel: 'Solid + Vite',
+  sourceAdapter: 'tokensafe-ui-solid-vite',
+  wsPrefix: 'oumv:solid',
+  bridgeName: 'solid-bridge',
+  devServerNote: 'Vite Solid DevServer is online; open the app in a browser tab for live DOM telemetry.',
+  packageName: SOLID_PACKAGE_NAME,
+  fallbackVersion: '1.x',
+};
 
 const ERR_CONFLICT = -32001;
 const ERR_SYNTAX = -32002;
@@ -165,15 +226,19 @@ function summarizeProvenance(resources: OumvResourceReference[]): Record<OumvEvi
   return summary;
 }
 
-function readReactVersion(rootDir: string): string {
+function readFrameworkVersion(rootDir: string, profile: FrontendRuntimeProfile): string {
   try {
     const pkgPath = path.join(rootDir, 'package.json');
     if (fs.existsSync(pkgPath)) {
       const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf-8'));
-      return pkg.dependencies?.react || pkg.devDependencies?.react || '18.x/19.x';
+      return (
+        pkg.dependencies?.[profile.packageName] ||
+        pkg.devDependencies?.[profile.packageName] ||
+        profile.fallbackVersion
+      );
     }
   } catch {}
-  return '18.x/19.x';
+  return profile.fallbackVersion;
 }
 
 function isMutateDisabled(rootDir: string): boolean {
@@ -358,7 +423,8 @@ export function createReactOumvController(options: ReactRpcOptions) {
   const rootDir = getCanonicalWorkspaceRoot(options.rootDir);
   const { server } = options;
   const readOnly = options.readOnly === true;
-  const reactVersion = readReactVersion(rootDir);
+  const profile = options.profile ?? REACT_RUNTIME_PROFILE;
+  const runtimeVersion = readFrameworkVersion(rootDir, profile);
   // applyEdit is the only path that needs the edit engine; warm it in the
   // background so the first mutation does not pay the bundle import.
   setTimeout(() => {
@@ -401,7 +467,7 @@ export function createReactOumvController(options: ReactRpcOptions) {
       method: String(trace.method ?? trace.action ?? 'BROWSER'),
       path,
       route: String(trace.route ?? path),
-      handler: String(trace.handler ?? 'react-bridge'),
+      handler: String(trace.handler ?? profile.bridgeName),
       statusCode: Number.isFinite(statusCode) ? statusCode : 200,
       durationMs: Number.isFinite(durationMs) ? durationMs : 0,
       timestamp: toIsoTimestamp(trace.timestamp),
@@ -458,21 +524,21 @@ export function createReactOumvController(options: ReactRpcOptions) {
     ].sort((a, b) => a.seq - b.seq);
 
   if (server) {
-    server.ws.on('oumv:react-snapshot', (data: ReactBridgeSnapshot) => {
+    server.ws.on(`${profile.wsPrefix}-snapshot`, (data: ReactBridgeSnapshot) => {
       if (data && typeof data === 'object') {
         latestSnapshot = data;
         lastClientSeenAt = Date.now();
       }
     });
 
-    server.ws.on('oumv:react-trace', (data: Record<string, any>) => {
+    server.ws.on(`${profile.wsPrefix}-trace`, (data: Record<string, any>) => {
       if (data && typeof data === 'object') {
         lastClientSeenAt = Date.now();
         recordTrace(data);
       }
     });
 
-    server.ws.on('oumv:react-observe-res', (data: any) => {
+    server.ws.on(`${profile.wsPrefix}-observe-res`, (data: any) => {
       const pending = data?.requestId ? pendingObserve.get(data.requestId) : null;
       if (pending) {
         clearTimeout(pending.timer);
@@ -485,7 +551,7 @@ export function createReactOumvController(options: ReactRpcOptions) {
       }
     });
 
-    server.ws.on('oumv:react-verify-res', (data: any) => {
+    server.ws.on(`${profile.wsPrefix}-verify-res`, (data: any) => {
       const pending = data?.requestId ? pendingVerify.get(data.requestId) : null;
       if (pending) {
         clearTimeout(pending.timer);
@@ -512,7 +578,7 @@ export function createReactOumvController(options: ReactRpcOptions) {
         reject: () => resolve(),
         timer,
       });
-      server.ws.send('oumv:react-observe', { requestId });
+      server.ws.send(`${profile.wsPrefix}-observe`, { requestId });
     });
   };
 
@@ -526,7 +592,7 @@ export function createReactOumvController(options: ReactRpcOptions) {
       return {
         status: 'failed',
         errorCode: ERR_RUNTIME_UNAVAILABLE,
-        error: 'No live browser tab connected to Vite DevServer. Open the app URL in a browser to verify React actions live.',
+        error: `No live browser tab connected to Vite DevServer. Open the app URL in a browser to verify ${profile.displayName} actions live.`,
       };
     }
     const requestId = crypto.randomUUID();
@@ -545,7 +611,7 @@ export function createReactOumvController(options: ReactRpcOptions) {
           resolve({ status: 'failed', errorCode: ERR_INTERNAL, error: err.message }),
         timer,
       });
-      server.ws.send('oumv:react-verify', { requestId, target, action, payload });
+      server.ws.send(`${profile.wsPrefix}-verify`, { requestId, target, action, payload });
     });
   };
 
@@ -554,7 +620,7 @@ export function createReactOumvController(options: ReactRpcOptions) {
     for (const c of listOUMVComponentContracts()) {
       byId.set(c.componentId, c);
     }
-    for (const c of readSidecarContracts(rootDir)) {
+    for (const c of readSidecarContracts(rootDir, profile.sourceAdapter)) {
       byId.set(c.componentId, c);
     }
     for (const c of latestSnapshot?.contracts || []) {
@@ -771,9 +837,9 @@ function workspaceDigest(rootDir: string): string {
           sessionId,
           ttlSeconds: grantedTtl,
           runtimeInfo: {
-            name: 'react',
-            version: reactVersion,
-            framework: 'React + Vite',
+            name: profile.runtimeName,
+            version: runtimeVersion,
+            framework: profile.runtimeLabel,
           },
           capabilities,
         });
@@ -827,7 +893,7 @@ function workspaceDigest(rootDir: string): string {
           const pulse = snap
             ? {
                 level: 'L0' as const,
-                framework: 'react',
+                framework: profile.framework,
                 browserConnected: true,
                 route: snap.route,
                 mountedCount: snap.mountedComponents.length,
@@ -839,13 +905,13 @@ function workspaceDigest(rootDir: string): string {
                 staticComponentsCount: staticRes.components.length,
                 evidence: {
                   provenance: 'runtime' as const,
-                  sourceAdapter: 'tokensafe-ui-react-vite',
+                  sourceAdapter: profile.sourceAdapter,
                   confidence: 'confirmed' as const,
                 },
               }
             : {
                 level: 'L0' as const,
-                framework: 'react',
+                framework: profile.framework,
                 browserConnected: false,
                 route: '/',
                 mounted: [] as string[],
@@ -853,17 +919,17 @@ function workspaceDigest(rootDir: string): string {
                 errors: 0,
                 staticComponentsCount: staticRes.components.length,
                 staticFilesScanned: staticRes.totalScannedFiles,
-                note: 'Vite React DevServer is online; open the app in a browser tab for live DOM/Fiber telemetry.',
+                note: profile.devServerNote,
                 evidence: {
                   provenance: 'static' as const,
-                  sourceAdapter: 'tokensafe-ui-react-vite',
+                  sourceAdapter: profile.sourceAdapter,
                   confidence: 'confirmed' as const,
                 },
               };
 
           const payloadStr =
             format === 'yaml'
-              ? `level: L0\nframework: react\nbrowserConnected: ${pulse.browserConnected}\nroute: ${pulse.route}\nmounted: [${(pulse.mounted || []).join(', ')}]\nelements: ${pulse.elements}\nerrors: ${pulse.errors}\nstaticComponents: ${pulse.staticComponentsCount}\n`
+              ? `level: L0\nframework: ${profile.framework}\nbrowserConnected: ${pulse.browserConnected}\nroute: ${pulse.route}\nmounted: [${(pulse.mounted || []).join(', ')}]\nelements: ${pulse.elements}\nerrors: ${pulse.errors}\nstaticComponents: ${pulse.staticComponentsCount}\n`
               : JSON.stringify(pulse);
 
           return observeRespond({
@@ -925,7 +991,7 @@ function workspaceDigest(rootDir: string): string {
                       : undefined,
                   evidence: {
                     provenance: contractIds.has(comp.name) ? 'contract' : 'runtime',
-                    sourceAdapter: 'tokensafe-ui-react-vite',
+                    sourceAdapter: profile.sourceAdapter,
                     confidence: 'confirmed',
                     observedAt: now,
                   },
@@ -947,7 +1013,7 @@ function workspaceDigest(rootDir: string): string {
                   parentRef: el.component ? `frontend.component:${el.component}` : undefined,
                   evidence: {
                     provenance: 'runtime',
-                    sourceAdapter: 'tokensafe-ui-react-vite',
+                    sourceAdapter: profile.sourceAdapter,
                     confidence: 'confirmed',
                     observedAt: now,
                   },
@@ -970,7 +1036,7 @@ function workspaceDigest(rootDir: string): string {
                   },
                   evidence: {
                     provenance: contractIds.has(sc.name) ? 'contract' : 'static',
-                    sourceAdapter: 'tokensafe-ui-react-vite',
+                    sourceAdapter: profile.sourceAdapter,
                     confidence: contractIds.has(sc.name) ? 'confirmed' : 'probable',
                     filePath: sc.filePath,
                     lineRange: [sc.lineStart, sc.lineEnd],
@@ -989,7 +1055,7 @@ function workspaceDigest(rootDir: string): string {
 
             const yamlLines = [
               `view: ${snap.route}`,
-              `framework: react`,
+              `framework: ${profile.framework}`,
               `mountedComponents: [${mounted.map((c) => c.name).join(', ')}]`,
               `totals: { mounted: ${allMounted.length}, interactive: ${allElements.length}, staticComponents: ${allMatchingStatic.length} }`,
               `elements:`,
@@ -1010,7 +1076,7 @@ function workspaceDigest(rootDir: string): string {
                 payload: yamlPayload,
                 tokenEstimate: Math.ceil(yamlPayload.length / 4),
                 timestamp: now,
-                framework: 'react',
+                framework: profile.framework,
                 browserConnected: true,
                 route: snap.route,
                 // Spec §4.1 L1: interactive elements are the frontend surface.
@@ -1033,7 +1099,7 @@ function workspaceDigest(rootDir: string): string {
                 },
                 evidence: {
                   provenance: 'runtime',
-                  sourceAdapter: 'tokensafe-ui-react-vite',
+                  sourceAdapter: profile.sourceAdapter,
                   confidence: 'confirmed',
                 },
               });
@@ -1046,7 +1112,7 @@ function workspaceDigest(rootDir: string): string {
               payload: jsonPayload,
               tokenEstimate: Math.ceil(jsonPayload.length / 4),
               timestamp: now,
-              framework: 'react',
+              framework: profile.framework,
               browserConnected: true,
               route: snap.route,
               resources: collection.resources,
@@ -1065,7 +1131,7 @@ function workspaceDigest(rootDir: string): string {
               contractsCount: contracts.length,
               evidence: {
                 provenance: 'runtime',
-                sourceAdapter: 'tokensafe-ui-react-vite',
+                sourceAdapter: profile.sourceAdapter,
                 confidence: 'confirmed',
               },
             });
@@ -1085,7 +1151,7 @@ function workspaceDigest(rootDir: string): string {
                 },
                 evidence: {
                   provenance: contractIds.has(sc.name) ? 'contract' : 'static',
-                  sourceAdapter: 'tokensafe-ui-react-vite',
+                  sourceAdapter: profile.sourceAdapter,
                   confidence: contractIds.has(sc.name) ? 'confirmed' : 'probable',
                   filePath: sc.filePath,
                   lineRange: [sc.lineStart, sc.lineEnd],
@@ -1104,7 +1170,7 @@ function workspaceDigest(rootDir: string): string {
                 sourceLocation: { filePath: sr.filePath },
                 evidence: {
                   provenance: 'static',
-                  sourceAdapter: 'tokensafe-ui-react-vite',
+                  sourceAdapter: profile.sourceAdapter,
                   confidence: 'probable',
                   filePath: sr.filePath,
                 },
@@ -1122,7 +1188,7 @@ function workspaceDigest(rootDir: string): string {
 
           const offlineYamlLines = [
             `view: offline-static`,
-            `framework: react`,
+            `framework: ${profile.framework}`,
             `totals: { staticComponents: ${allMatchingStatic.length}, routes: ${staticRes.routes.length} }`,
             `resources:`,
             ...resources.map(
@@ -1142,7 +1208,7 @@ function workspaceDigest(rootDir: string): string {
               payload: yamlPayload,
               tokenEstimate: Math.ceil(yamlPayload.length / 4),
               timestamp: now,
-              framework: 'react',
+              framework: profile.framework,
               browserConnected: false,
               // No tab, no interactive surface: an empty list plus the note below.
               elements: [],
@@ -1157,10 +1223,10 @@ function workspaceDigest(rootDir: string): string {
                 ...(staticPage.hasMore !== undefined ? { hasMore: staticPage.hasMore } : {}),
                 ...(staticPage.nextCursor ? { nextCursor: staticPage.nextCursor } : {}),
               },
-              note: 'No browser tab connected yet — returning compact static AST React surface.',
+              note: `No browser tab connected yet — returning compact static AST ${profile.displayName} surface.`,
               evidence: {
                 provenance: 'static',
-                sourceAdapter: 'tokensafe-ui-react-vite',
+                sourceAdapter: profile.sourceAdapter,
                 confidence: 'probable',
               },
             });
@@ -1173,7 +1239,7 @@ function workspaceDigest(rootDir: string): string {
             payload: jsonPayload,
             tokenEstimate: Math.ceil(jsonPayload.length / 4),
             timestamp: now,
-            framework: 'react',
+            framework: profile.framework,
             browserConnected: false,
             elements: [],
             resources: collection.resources,
@@ -1188,10 +1254,10 @@ function workspaceDigest(rootDir: string): string {
             components: staticPage.hasMore !== undefined ? staticPage.page : staticComponents,
             routes: staticRes.routes,
             contractsCount: contracts.length,
-            note: 'No browser tab connected yet — returning static AST React component surface.',
+            note: `No browser tab connected yet — returning static AST ${profile.displayName} component surface.`,
             evidence: {
               provenance: 'static',
-              sourceAdapter: 'tokensafe-ui-react-vite',
+              sourceAdapter: profile.sourceAdapter,
               confidence: 'probable',
             },
           });
@@ -1211,7 +1277,7 @@ function workspaceDigest(rootDir: string): string {
           );
           const l2Evidence = {
             provenance: (liveComp || regStore ? 'runtime' : matchingContracts.length > 0 ? 'contract' : 'static') as OumvEvidenceProvenance,
-            sourceAdapter: 'tokensafe-ui-react-vite',
+            sourceAdapter: profile.sourceAdapter,
             confidence: (liveComp || regStore || matchingContracts.length > 0 ? 'confirmed' : 'probable') as OumvEvidenceConfidence,
           };
           const l2Data = {
@@ -1234,7 +1300,7 @@ function workspaceDigest(rootDir: string): string {
             payload: payloadStr,
             tokenEstimate: Math.ceil(payloadStr.length / 4),
             timestamp: now,
-            framework: 'react',
+            framework: profile.framework,
             data: l2Data,
             ...l2Data,
           });
@@ -1291,7 +1357,7 @@ function workspaceDigest(rootDir: string): string {
             contracts: matchingContracts,
             evidence: {
               provenance: 'static' as const,
-              sourceAdapter: 'tokensafe-ui-react-vite',
+              sourceAdapter: profile.sourceAdapter,
               confidence: 'confirmed' as const,
             },
           };
@@ -1325,7 +1391,7 @@ function workspaceDigest(rootDir: string): string {
           diagnostics: diagnosticEvents.map((event) => event.diagnostic).slice(-itemLimit),
           evidence: {
             provenance: 'runtime' as const,
-            sourceAdapter: 'tokensafe-ui-react-vite',
+            sourceAdapter: profile.sourceAdapter,
             confidence: (isBrowserConnected() ? 'confirmed' : 'unknown') as OumvEvidenceConfidence,
           },
         };
@@ -1337,7 +1403,7 @@ function workspaceDigest(rootDir: string): string {
           payload: l4Payload,
           tokenEstimate: Math.ceil(l4Payload.length / 4),
           timestamp: now,
-          framework: 'react',
+          framework: profile.framework,
           data: l4Data,
           ...l4Data,
         });
@@ -1413,7 +1479,7 @@ function workspaceDigest(rootDir: string): string {
             observed: directlyAffected.length > 0 || Boolean(matchedComp),
             evidence: {
               provenance: 'static' as const,
-              sourceAdapter: 'tokensafe-ui-react-vite',
+              sourceAdapter: profile.sourceAdapter,
               confidence: 'probable' as const,
             },
           };
@@ -1426,7 +1492,7 @@ function workspaceDigest(rootDir: string): string {
 
         if (query === 'dependencies') {
           const graphObj: Record<string, string[]> = {};
-          const yamlLines = ['react_dependency_graph:'];
+          const yamlLines = [`${profile.framework}_dependency_graph:`];
           for (const [file, deps] of importersOf.entries()) {
             graphObj[file] = deps;
             yamlLines.push(`  - file: ${file}`);
@@ -1439,7 +1505,7 @@ function workspaceDigest(rootDir: string): string {
             componentsCount: staticRes.components.length,
             evidence: {
               provenance: 'static',
-              sourceAdapter: 'tokensafe-ui-react-vite',
+              sourceAdapter: profile.sourceAdapter,
               confidence: 'probable',
             },
           });
@@ -1467,7 +1533,7 @@ function workspaceDigest(rootDir: string): string {
               : 'No browser tab connected yet — cannot report runtime causality without observed browser events.',
             evidence: {
               provenance: 'runtime' as const,
-              sourceAdapter: 'tokensafe-ui-react-vite',
+              sourceAdapter: profile.sourceAdapter,
               confidence: 'unknown' as const,
             },
           };
@@ -1499,7 +1565,7 @@ function workspaceDigest(rootDir: string): string {
           recentErrors: runtimeErrors.slice(-5),
           evidence: {
             provenance: 'runtime' as const,
-            sourceAdapter: 'tokensafe-ui-react-vite',
+            sourceAdapter: profile.sourceAdapter,
             confidence: 'confirmed' as const,
           },
         };
@@ -2147,7 +2213,7 @@ function workspaceDigest(rootDir: string): string {
           latency: verifyRes.latency,
           evidence: {
             provenance: 'runtime',
-            sourceAdapter: 'tokensafe-ui-react-vite',
+            sourceAdapter: profile.sourceAdapter,
             confidence: 'confirmed',
           },
         });
@@ -2218,8 +2284,8 @@ function workspaceDigest(rootDir: string): string {
   };
 
   const asOumvAdapter = () => ({
-    name: 'react',
-    version: reactVersion,
+    name: profile.runtimeName,
+    version: runtimeVersion,
     handshake: (params?: any) => callAdapterMethod('oumv/handshake', params),
     observe: (params: any) => callAdapterMethod('oumv/observe', params),
     understand: (params: any) => callAdapterMethod('oumv/understand', params),
@@ -2238,6 +2304,7 @@ function workspaceDigest(rootDir: string): string {
     getEventsSince,
     // §2.6: the plugin forwards build/HMR failures the dev server already observes.
     recordDiagnostic,
-    reactVersion,
+    reactVersion: runtimeVersion,
+    ...(profile.framework === 'react' ? {} : { [`${profile.framework}Version`]: runtimeVersion }),
   };
 }

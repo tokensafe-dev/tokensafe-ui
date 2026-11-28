@@ -3,7 +3,7 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import type { InlineConfig, ViteDevServer } from 'vite';
-import { tokensafeReact, type TokensafeFrameworkMode } from './plugin.js';
+import { tokensafeUi, type TokensafeFrameworkMode } from './plugin.js';
 import { getGlobalRuntimeDescriptorPath } from './runtime-store.js';
 
 export interface ZeroFootprintViteOptions {
@@ -41,12 +41,13 @@ export async function startZeroFootprintViteServer(
 ): Promise<ViteDevServer> {
   const rootDir = path.resolve(options.rootDir || process.cwd());
   const vite = await resolveProjectVite(rootDir);
-  // The mode must be forwarded: without it the plugin defaults to React and a Vue
-  // app gets the React controller and bridge.
-  const plugin = tokensafeReact({
+  // The mode must be forwarded: without it the plugin defaults to React and a
+  // Vue/Solid app gets the React controller and bridge. React stays the default
+  // for callers that do not name a framework.
+  const plugin = tokensafeUi({
     enableRpc: options.enableRpc,
     sessionToken: options.sessionToken,
-    ...(options.framework ? { framework: options.framework } : {}),
+    framework: options.framework ?? 'react',
     ...(options.readOnly ? { readOnly: true } : {}),
   });
 
@@ -76,7 +77,7 @@ export async function startZeroFootprintViteServer(
       addr && typeof addr === 'object' && addr.port
         ? addr.port
         : server.config?.server?.port || 5173;
-    console.log(`\n⚡ TokenSafe OUMV Zero-Footprint Vite+React DevServer running`);
+    console.log(`\n⚡ TokenSafe OUMV Zero-Footprint Vite+${options.framework === 'solid' ? 'Solid' : options.framework === 'vue' ? 'Vue' : 'React'} DevServer running`);
     console.log(`  App URL:        http://localhost:${port}/`);
     console.log(`  OUMV RPC:       http://localhost:${port}/__oumv/rpc`);
     console.log(`  Repo footprint: 0 files modified (runtime stored in ${getGlobalRuntimeDescriptorPath(rootDir)})\n`);

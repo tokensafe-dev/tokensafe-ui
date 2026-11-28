@@ -9,6 +9,7 @@ export default defineConfig({
     'src/react-client.ts',
     'src/contracts.ts',
     'src/vue.ts',
+    'src/solid.ts',
     'src/patcher.ts',
     'src/testing.ts',
     'src/vite.ts',
