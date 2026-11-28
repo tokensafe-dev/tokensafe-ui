@@ -12,6 +12,7 @@ import { listOUMVComponentContracts, type OumvContractRecord, type OumvStreamTra
 const loadMcpTools = () => import('@tokensafe-ui/mcp');
 import { getCanonicalWorkspaceRoot, getGlobalContractsPath } from './runtime-store.js';
 import { applyEditBatch } from './batch-edit.js';
+import { applyPatchHunks } from './patch-hunks.js';
 import { isReadOnlyAbsentMethod } from './read-only.js';
 import { SOLID_PACKAGE_NAME } from './solid-bridge.js';
 
@@ -425,6 +426,11 @@ export function createReactOumvController(options: ReactRpcOptions) {
   const readOnly = options.readOnly === true;
   const profile = options.profile ?? REACT_RUNTIME_PROFILE;
   const runtimeVersion = readFrameworkVersion(rootDir, profile);
+  // Wire 1.7.0 `mutate.inlineVerify`: advertised only when this controller can
+  // dispatch an oumv/verify request in-process. Verification is browser dispatch,
+  // so a controller without a Vite DevServer WS bridge (the headless stdio
+  // adapter) has no verify implementation and must not advertise the capability.
+  const canInlineVerify = !readOnly && Boolean(server);
   // applyEdit is the only path that needs the edit engine; warm it in the
   // background so the first mutation does not pay the bundle import.
   setTimeout(() => {
@@ -615,6 +621,146 @@ export function createReactOumvController(options: ReactRpcOptions) {
     });
   };
 
+  type VerifyOutcome =
+    | { ok: true; result: Record<string, unknown> }
+    | { ok: false; error: { code: number; message: string; data?: Record<string, unknown> } };
+
+  /**
+   * Wire 1.7.0: the oumv/verify implementation, shared by the `oumv/verify`
+   * method and `applyEdit.verify`. A failure is an error value, never a thrown
+   * exception, so an inline caller can report it beside a kept edit.
+   */
+  const verifyOutcome = async (params: any): Promise<VerifyOutcome> => {
+    const target = String(params?.target || params?.componentId || '').trim();
+    const action = String(params?.action || 'click').trim();
+    const steps = Array.isArray(params?.steps) ? params.steps : [];
+    if (!target && steps.length === 0) {
+      return { ok: false, error: { code: ERR_INVALID_PARAMS, message: 'target is required for oumv/verify' } };
+    }
+
+    if (steps.length > 0) {
+      const results: Array<{ target: string; statusCode: number; status: string; responseBody: unknown }> = [];
+      let total = 0;
+      for (const step of steps) {
+        const stepTarget = String(step?.target || '').trim();
+        if (!stepTarget) {
+          return { ok: false, error: { code: ERR_INVALID_PARAMS, message: 'every verify step needs a target' } };
+        }
+        const stepAction = String(step?.action || 'click').trim();
+        const stepRes = await requestBrowserVerify(stepTarget, stepAction, step?.payload);
+        if (stepRes.errorCode) {
+          return { ok: false, error: { code: stepRes.errorCode, message: stepRes.error } };
+        }
+        const stepMs = Number(stepRes.durationMs ?? 0);
+        total += stepMs;
+        results.push({
+          target: stepRes.target || stepTarget,
+          statusCode: stepRes.status === 'failed' ? 500 : 200,
+          status: stepRes.status === 'failed' ? 'failed' : 'passed',
+          responseBody: stepRes.diff ?? {},
+        });
+      }
+      const last = results[results.length - 1];
+      return {
+        ok: true,
+        result: {
+          status: 'passed',
+          target: target || last.target,
+          statusCode: last.statusCode,
+          steps: results,
+          diff: { stepCount: results.length },
+          timings: { t_action_ms: total, t_schema_ms: 0, t_propagation_ms: 0, t_dom_ms: 0, t_total_ms: total },
+          durationMs: total,
+          scope: {
+            checked: ['ordered browser-bridge dispatch'],
+            notExecuted: ['native OS events', 'real network'],
+            notSupported: ['multi-tab coordination'],
+          },
+        },
+      };
+    }
+
+    const verifyRes = await requestBrowserVerify(target, action, params?.payload);
+    if (verifyRes.errorCode) {
+      return { ok: false, error: { code: verifyRes.errorCode, message: verifyRes.error } };
+    }
+    if (verifyRes.status === 'failed') {
+      return {
+        ok: false,
+        error: { code: ERR_ACTION_NOT_FOUND, message: verifyRes.error || 'Verification failed' },
+      };
+    }
+    const totalMs = Number(verifyRes.durationMs ?? 0);
+    const actionMs = Number(verifyRes.latency?.actionMs ?? 0);
+    const domMs = Number(Math.max(0, totalMs - actionMs).toFixed(2));
+    return {
+      ok: true,
+      result: {
+        status: 'passed',
+        target: verifyRes.target || target,
+        componentId: params?.componentId || verifyRes.target || target,
+        action: verifyRes.action || action,
+        diff: verifyRes.diff || {},
+        surfaceDiff: verifyRes.surfaceDiff || [],
+        timings: {
+          t_action_ms: actionMs,
+          t_schema_ms: 0,
+          t_propagation_ms: 0,
+          t_dom_ms: domMs,
+          t_total_ms: totalMs,
+        },
+        durationMs: totalMs,
+        scope: {
+          checked: ['browser bridge dispatch (synthetic events)'],
+          notExecuted: ['native OS events', 'real network'],
+          notSupported: ['multi-tab coordination'],
+        },
+        latency: verifyRes.latency,
+        evidence: {
+          provenance: 'runtime',
+          sourceAdapter: profile.sourceAdapter,
+          confidence: 'confirmed',
+        },
+      },
+    };
+  };
+
+  /**
+   * Wire 1.7.0 `applyEdit.verify`: after a successful write, run the caller's
+   * oumv/verify request in the same call. The payload gains exactly one of
+   * `verify` (the normal result) or `verifyError` ({code, message, data?}); the
+   * edit is never rolled back because the probe failed or could not run.
+   */
+  const attachInlineVerify = async (
+    editParams: any,
+    payload: Record<string, unknown>
+  ): Promise<Record<string, unknown>> => {
+    if (editParams?.verify === undefined || editParams?.verify === null) return payload;
+    if (!canInlineVerify) {
+      return {
+        ...payload,
+        verifyError: {
+          code: ERR_METHOD_NOT_FOUND,
+          message:
+            'METHOD_NOT_FOUND: oumv/verify is not available in this runtime; this controller has no in-process verify dispatcher',
+          data: { reason: 'inline_verify_unavailable' },
+        },
+      };
+    }
+    if (typeof editParams.verify !== 'object' || Array.isArray(editParams.verify)) {
+      return {
+        ...payload,
+        verifyError: {
+          code: ERR_INVALID_PARAMS,
+          message: 'INVALID_PARAMS: applyEdit.verify must be an oumv/verify request object',
+          data: { reason: 'verify_invalid' },
+        },
+      };
+    }
+    const out = await verifyOutcome(editParams.verify);
+    return out.ok ? { ...payload, verify: out.result } : { ...payload, verifyError: out.error };
+  };
+
   const getMergedContracts = (): OumvContractRecord[] => {
     const byId = new Map<string, OumvContractRecord>();
     for (const c of listOUMVComponentContracts()) {
@@ -785,11 +931,11 @@ function workspaceDigest(rootDir: string): string {
           const [majorRaw, minorRaw] = requestedVersion.split('.');
           const major = Number(majorRaw);
           const minor = Number(minorRaw);
-          if (!Number.isInteger(major) || !Number.isInteger(minor) || major !== 1 || minor > 6) {
+          if (!Number.isInteger(major) || !Number.isInteger(minor) || major !== 1 || minor > 7) {
             return rpcError(
               id,
               ERR_UNSUPPORTED,
-              `UNSUPPORTED_CAPABILITY: protocol version ${requestedVersion} (this runtime serves 1.6.0)`,
+              `UNSUPPORTED_CAPABILITY: protocol version ${requestedVersion} (this runtime serves 1.7.0)`,
             );
           }
         }
@@ -810,7 +956,17 @@ function workspaceDigest(rootDir: string): string {
             ? {}
             : {
                 // Wire 1.6.0: preview advertises the §4.4 dry-run (same guard order, no write).
-                mutate: { occ: true, syntaxGuard: true, ephemeralDispatch: true, preview: true, multiFile: true },
+                // Wire 1.7.0: inlineVerify only when this controller can dispatch
+                // an oumv/verify request in-process (a DevServer bridge exists);
+                // a read-only deployment never advertises mutate at all.
+                mutate: {
+                  occ: true,
+                  syntaxGuard: true,
+                  ephemeralDispatch: true,
+                  preview: true,
+                  multiFile: true,
+                  ...(canInlineVerify ? { inlineVerify: true } : {}),
+                },
                 verify: { multiMetric: true, surfaceDiff: true },
               }),
           // Wire 1.6.0: §14.1 symbol search over the static discovery index.
@@ -835,7 +991,7 @@ function workspaceDigest(rootDir: string): string {
           }
         }
         return rpcSuccess(id, {
-          protocolVersion: '1.6.0',
+          protocolVersion: '1.7.0',
           profile: 'frontend',
           sessionId,
           ttlSeconds: grantedTtl,
@@ -1838,6 +1994,16 @@ function workspaceDigest(rootDir: string): string {
         // §4.3 batch (wire 1.4.0 `mutate.multiFile`): all-or-nothing over 1..16
         // replace/create/patch items, every one validated before the first write.
         if (Array.isArray(params?.edits) && params.edits.length > 0) {
+          // Wire 1.7.0: inline verify is single-edit only. Refuse the ambiguous
+          // envelope before any write instead of silently dropping the verdict.
+          if (params?.verify !== undefined && params?.verify !== null) {
+            return rpcError(
+              id,
+              ERR_VALIDATION_FAILED,
+              'VALIDATION_FAILED: verify is not supported on an applyEdit batch; send a single edit or call verify separately',
+              { reason: 'verify_not_batchable' }
+            );
+          }
           const batch = applyEditBatch({
             rootDir,
             edits: params.edits,
@@ -1894,13 +2060,15 @@ function workspaceDigest(rootDir: string): string {
           }
           fs.mkdirSync(path.dirname(resolved), { recursive: true });
           fs.writeFileSync(resolved, newSource, 'utf-8');
-          return editRespond({
-            status: 'APPLIED',
-            path: path.relative(rootDir, resolved),
-            newVersion: 'sha256:' + crypto.createHash('sha256').update(newSource).digest('hex'),
-            syntaxCheck: { status: 'passed', tool: '@babel/parser' },
-            created: true,
-          });
+          return editRespond(
+            await attachInlineVerify(params, {
+              status: 'APPLIED',
+              path: path.relative(rootDir, resolved),
+              newVersion: 'sha256:' + crypto.createHash('sha256').update(newSource).digest('hex'),
+              syntaxCheck: { status: 'passed', tool: '@babel/parser' },
+              created: true,
+            })
+          );
         }
 
         // patch mode (spec §4.3, wire 1.3.0): splice exact snippets under OCC,
@@ -1926,42 +2094,28 @@ function workspaceDigest(rootDir: string): string {
             });
           }
           let text = currentText;
-          for (let index = 0; index < hunks.length; index += 1) {
-            const hunk = hunks[index] ?? {};
-            const target = String(hunk.target ?? '');
-            const replacement = String(hunk.replacement ?? '');
-            if (!target) {
-              return rpcError(id, ERR_VALIDATION_FAILED, `VALIDATION_FAILED: hunk ${index} has an empty target`, {
-                reason: 'target_required',
-              });
-            }
-            const count = text.split(target).length - 1;
-            if (count === 0) {
-              return rpcError(id, ERR_RESOURCE_NOT_FOUND, `RESOURCE_NOT_FOUND: hunk ${index} target does not occur in the file`, {
-                reason: 'target_not_found',
-              });
-            }
-            if (count > 1 && !hunk.replaceAll) {
-              return rpcError(id, ERR_VALIDATION_FAILED, `VALIDATION_FAILED: hunk ${index} target occurs ${count} times`, {
-                reason: 'target_not_unique',
-                count,
-              });
-            }
-            text = hunk.replaceAll ? text.split(target).join(replacement) : text.replace(target, replacement);
+          // Wire 1.7.0: shared matcher with hunk windows and actionable -32009
+          // data (`occurrences`/`nearest` + `suggestedWindow`).
+          const patchedHunks = applyPatchHunks(text, hunks);
+          if (!patchedHunks.ok) {
+            return rpcError(id, patchedHunks.code, patchedHunks.message, patchedHunks.data);
           }
+          text = patchedHunks.text;
           try {
             parser.parse(text, { sourceType: 'unambiguous', plugins: ['typescript', 'jsx'] });
           } catch (err: any) {
             return rpcError(id, ERR_SYNTAX, `SYNTAX_ERROR: pre-flight parse failed: ${err.message}`);
           }
           fs.writeFileSync(resolved, text, 'utf-8');
-          return editRespond({
-            status: 'APPLIED',
-            path: path.relative(rootDir, resolved),
-            newVersion: 'sha256:' + crypto.createHash('sha256').update(text).digest('hex'),
-            syntaxCheck: { status: 'passed', tool: '@babel/parser' },
-            hunksApplied: hunks.length,
-          });
+          return editRespond(
+            await attachInlineVerify(params, {
+              status: 'APPLIED',
+              path: path.relative(rootDir, resolved),
+              newVersion: 'sha256:' + crypto.createHash('sha256').update(text).digest('hex'),
+              syntaxCheck: { status: 'passed', tool: '@babel/parser' },
+              hunksApplied: hunks.length,
+            })
+          );
         }
 
         if (mode === 'delete') {
@@ -1983,12 +2137,14 @@ function workspaceDigest(rootDir: string): string {
             return rpcError(id, ERR_CONFLICT, 'CONFLICT_DETECTED: version mismatch on delete');
           }
           fs.unlinkSync(resolved);
-          return editRespond({
-            status: 'APPLIED',
-            path: path.relative(rootDir, resolved),
-            syntaxCheck: { status: 'skipped' },
-            deleted: true,
-          });
+          return editRespond(
+            await attachInlineVerify(params, {
+              status: 'APPLIED',
+              path: path.relative(rootDir, resolved),
+              syntaxCheck: { status: 'skipped' },
+              deleted: true,
+            })
+          );
         }
 
         if (mode === 'rename') {
@@ -2028,12 +2184,14 @@ function workspaceDigest(rootDir: string): string {
           }
           fs.mkdirSync(path.dirname(target), { recursive: true });
           fs.renameSync(resolved, target);
-          return editRespond({
-            status: 'APPLIED',
-            path: path.relative(rootDir, resolved),
-            newPath: renameTo.split(path.sep).join('/'),
-            syntaxCheck: { status: 'skipped' },
-          });
+          return editRespond(
+            await attachInlineVerify(params, {
+              status: 'APPLIED',
+              path: path.relative(rootDir, resolved),
+              newPath: renameTo.split(path.sep).join('/'),
+              syntaxCheck: { status: 'skipped' },
+            })
+          );
         }
 
         if (!fs.existsSync(resolved)) {
@@ -2084,14 +2242,16 @@ function workspaceDigest(rootDir: string): string {
             backupPath = undefined;
           }
           fs.writeFileSync(resolved, patched, 'utf-8');
-          return editRespond({
-            status: 'APPLIED',
-            path: path.relative(rootDir, resolved),
-            symbol,
-            newVersion: 'sha256:' + crypto.createHash('sha256').update(patched).digest('hex'),
-            syntaxCheck: { status: 'passed', tool: '@babel/parser' },
-            ...(backupPath ? { backupPath } : {}),
-          });
+          return editRespond(
+            await attachInlineVerify(params, {
+              status: 'APPLIED',
+              path: path.relative(rootDir, resolved),
+              symbol,
+              newVersion: 'sha256:' + crypto.createHash('sha256').update(patched).digest('hex'),
+              syntaxCheck: { status: 'passed', tool: '@babel/parser' },
+              ...(backupPath ? { backupPath } : {}),
+            })
+          );
         }
 
         try {
@@ -2111,16 +2271,18 @@ function workspaceDigest(rootDir: string): string {
             }
           }
 
-          return editRespond({
-            success: true,
-            status: 'APPLIED',
-            path: path.relative(rootDir, res.filePath),
-            filePath: path.relative(rootDir, res.filePath),
-            newVersion: res.version,
-            version: res.version,
-            backupPath: res.backupPath,
-            message: res.message,
-          });
+          return editRespond(
+            await attachInlineVerify(params, {
+              success: true,
+              status: 'APPLIED',
+              path: path.relative(rootDir, res.filePath),
+              filePath: path.relative(rootDir, res.filePath),
+              newVersion: res.version,
+              version: res.version,
+              backupPath: res.backupPath,
+              message: res.message,
+            })
+          );
         } catch (err: any) {
           const msg = String(err?.message || err);
           if (msg.includes('CONFLICT_DETECTED')) {
@@ -2137,89 +2299,9 @@ function workspaceDigest(rootDir: string): string {
       }
 
       case 'oumv/verify': {
-        const target = String(params?.target || params?.componentId || '').trim();
-        const action = String(params?.action || 'click').trim();
-        const steps = Array.isArray(params?.steps) ? params.steps : [];
-        if (!target && steps.length === 0) {
-          return rpcError(id, ERR_INVALID_PARAMS, 'target is required for oumv/verify');
-        }
-
-        if (steps.length > 0) {
-          const results: Array<{ target: string; statusCode: number; status: string; responseBody: unknown }> = [];
-          let total = 0;
-          for (const step of steps) {
-            const stepTarget = String(step?.target || '').trim();
-            if (!stepTarget) {
-              return rpcError(id, ERR_INVALID_PARAMS, 'every verify step needs a target');
-            }
-            const stepAction = String(step?.action || 'click').trim();
-            const stepRes = await requestBrowserVerify(stepTarget, stepAction, step?.payload);
-            if (stepRes.errorCode) {
-              return rpcError(id, stepRes.errorCode, stepRes.error);
-            }
-            const stepMs = Number(stepRes.durationMs ?? 0);
-            total += stepMs;
-            results.push({
-              target: stepRes.target || stepTarget,
-              statusCode: stepRes.status === 'failed' ? 500 : 200,
-              status: stepRes.status === 'failed' ? 'failed' : 'passed',
-              responseBody: stepRes.diff ?? {},
-            });
-          }
-          const last = results[results.length - 1];
-          return rpcSuccess(id, {
-            status: 'passed',
-            target: target || last.target,
-            statusCode: last.statusCode,
-            steps: results,
-            diff: { stepCount: results.length },
-            timings: { t_action_ms: total, t_schema_ms: 0, t_propagation_ms: 0, t_dom_ms: 0, t_total_ms: total },
-            durationMs: total,
-            scope: {
-              checked: ['ordered browser-bridge dispatch'],
-              notExecuted: ['native OS events', 'real network'],
-              notSupported: ['multi-tab coordination'],
-            },
-          });
-        }
-
-        const verifyRes = await requestBrowserVerify(target, action, params?.payload);
-        if (verifyRes.errorCode) {
-          return rpcError(id, verifyRes.errorCode, verifyRes.error);
-        }
-        if (verifyRes.status === 'failed') {
-          return rpcError(id, ERR_ACTION_NOT_FOUND, verifyRes.error || 'Verification failed');
-        }
-        const totalMs = Number(verifyRes.durationMs ?? 0);
-        const actionMs = Number(verifyRes.latency?.actionMs ?? 0);
-        const domMs = Number(Math.max(0, totalMs - actionMs).toFixed(2));
-        return rpcSuccess(id, {
-          status: 'passed',
-          target: verifyRes.target || target,
-          componentId: params?.componentId || verifyRes.target || target,
-          action: verifyRes.action || action,
-          diff: verifyRes.diff || {},
-          surfaceDiff: verifyRes.surfaceDiff || [],
-          timings: {
-            t_action_ms: actionMs,
-            t_schema_ms: 0,
-            t_propagation_ms: 0,
-            t_dom_ms: domMs,
-            t_total_ms: totalMs,
-          },
-          durationMs: totalMs,
-          scope: {
-            checked: ['browser bridge dispatch (synthetic events)'],
-            notExecuted: ['native OS events', 'real network'],
-            notSupported: ['multi-tab coordination'],
-          },
-          latency: verifyRes.latency,
-          evidence: {
-            provenance: 'runtime',
-            sourceAdapter: profile.sourceAdapter,
-            confidence: 'confirmed',
-          },
-        });
+        const out = await verifyOutcome(params);
+        if (!out.ok) return rpcError(id, out.error.code, out.error.message, out.error.data);
+        return rpcSuccess(id, out.result);
       }
 
       default:

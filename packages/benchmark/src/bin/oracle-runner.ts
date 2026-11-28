@@ -31,3 +31,7 @@ const report = await new TaskManagerOracle().evaluate((backend: any) =>
 
 const failed = report.assertions.filter((a) => !a.passed).map((a) => a.id);
 process.stdout.write(JSON.stringify({ passed: report.passedCount, failed }) + '\n');
+// The JSON line stays the machine-readable contract (`npm test` / apply_edits
+// verify="auto" parse stdout). The exit code makes the same run usable by a
+// shell or CI: 0 only when the sandbox is fully green, 1 otherwise.
+process.exitCode = report.passedCount === 12 ? 0 : 1;

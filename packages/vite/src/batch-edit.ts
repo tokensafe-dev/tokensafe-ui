@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { applyPatchHunks, type PatchHunkInput } from './patch-hunks.js';
 
 /**
  * Multi-file atomic applyEdit (spec §4.3, wire 1.4.0 `mutate.multiFile`).
@@ -163,31 +164,19 @@ export function applyEditBatch(options: BatchEditOptions): BatchEditOutcome {
       continue;
     }
 
-    // patch: splice hunks under the same rules as a single-file patch.
+    // patch: splice hunks under the same rules as a single-file patch (wire 1.7.0
+    // adds hunk windows and the -32009 `occurrences`/`nearest` hints).
     const hunks = Array.isArray(raw.hunks) ? raw.hunks : [];
     if (hunks.length === 0) return itemError(ERR_VALIDATION_FAILED, `VALIDATION_FAILED: edit ${index} (patch) needs hunks`, { reason: 'hunks_required' });
-    let text = previous;
-    for (let hunkIndex = 0; hunkIndex < hunks.length; hunkIndex += 1) {
-      const hunk = hunks[hunkIndex] ?? ({} as BatchHunk);
-      const target = String(hunk.target ?? '');
-      const replacement = String(hunk.replacement ?? '');
-      if (!target) return itemError(ERR_VALIDATION_FAILED, `VALIDATION_FAILED: edit ${index} hunk ${hunkIndex} has an empty target`, { reason: 'target_required' });
-      const count = text.split(target).length - 1;
-      if (count === 0) {
-        return itemError(ERR_RESOURCE_NOT_FOUND, `RESOURCE_NOT_FOUND: edit ${index} hunk ${hunkIndex} target does not occur`, {
-          reason: 'target_not_found',
-          hunkIndex,
-        });
-      }
-      if (count > 1 && !hunk.replaceAll) {
-        return itemError(ERR_VALIDATION_FAILED, `VALIDATION_FAILED: edit ${index} hunk ${hunkIndex} target occurs ${count} times`, {
-          reason: 'target_not_unique',
-          count,
-          hunkIndex,
-        });
-      }
-      text = hunk.replaceAll ? text.split(target).join(replacement) : text.replace(target, replacement);
+    const patched = applyPatchHunks(previous, hunks as PatchHunkInput[]);
+    if (!patched.ok) {
+      const { hunk, ...rest } = patched.data as Record<string, unknown>;
+      return itemError(patched.code, patched.message, {
+        ...rest,
+        ...(typeof hunk === 'number' ? { hunkIndex: hunk } : {}),
+      });
     }
+    const text = patched.text;
     try {
       options.syntaxCheck(text, relPath, absolute);
     } catch (error: any) {
