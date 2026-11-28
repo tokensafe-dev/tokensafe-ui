@@ -68,6 +68,15 @@ jobs:
       - name: Install dependencies
         run: pnpm install --no-frozen-lockfile
 
+      # The three cert apps are standalone npm projects (they are what a user's
+      # app looks like), so their own dependency trees come from their committed
+      # package-lock.json instead of the pnpm workspace.
+      - name: Install certification app dependencies
+        run: |
+          for dir in certification/app certification/app-vue certification/app-solid; do
+            (cd "$dir" && npm ci --no-audit --no-fund)
+          done
+
       - name: Build packages
         run: pnpm build
 
