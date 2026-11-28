@@ -840,7 +840,9 @@ function workspaceDigest(rootDir: string): string {
           // Wire 1.6.0: §14.1 symbol search over the static Vue index.
           index: { symbols: true },
           // Wire 1.5.0: the handshake honours sessionTtlSeconds and echoes ttlSeconds.
-          sessions: { ttlSeconds: true, cancel: true, idempotency: true },
+          // §3 idempotency replays applyEdit/previewEdit results, so a read-only
+          // deployment (no mutating methods) must not advertise it.
+          sessions: { ttlSeconds: true, cancel: true, idempotency: !readOnly },
         };
         const requestedCapabilities = params?.requestedCapabilities;
         if (requestedCapabilities && typeof requestedCapabilities === 'object') {

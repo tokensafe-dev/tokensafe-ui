@@ -37,3 +37,129 @@ jobs:
 
       - name: Run verification test suite
         run: pnpm test
+
+  certification:
+    name: Browser certificates are reproducible
+    runs-on: ubuntu-latest
+    # Six browser runs (read-write + §8.5 read-only per framework) plus the OUMV
+    # runner build; a wedged step must fail on a budget.
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # The certifier and the claim gate live in the protocol repo, which also
+      # carries the fixtures the certificates are produced from.
+      - name: Checkout OUMV conformance runner
+        uses: actions/checkout@v4
+        with:
+          repository: tokensafe-dev/oumv
+          path: vendor/oumv
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22.x
+          cache: 'pnpm'
+
+      - name: Install dependencies
+        run: pnpm install --no-frozen-lockfile
+
+      - name: Build packages
+        run: pnpm build
+
+      - name: Build OUMV conformance runner
+        working-directory: vendor/oumv
+        run: |
+          pnpm install --no-frozen-lockfile
+          pnpm --filter @oumv/protocol build
+          pnpm --filter @oumv/schema build
+          pnpm --filter @oumv/conformance build
+
+      - name: Ensure headless Chrome is available
+        run: node -e "const {chromium}=require('playwright-core'); chromium.launch({channel:'chrome',headless:true}).then(b=>b.close()).then(()=>console.log('chrome ok'))"
+
+      - name: Certify React, Vue and Solid in a real browser (read-write)
+        run: |
+          mkdir -p cert-fresh
+          for framework in react vue solid; do
+            case "$framework" in
+              react) root=certification/app ;;
+              vue) root=certification/app-vue ;;
+              solid) root=certification/app-solid ;;
+            esac
+            node "packages/vite/scripts/certify-$framework-browser.mjs" \
+              --root "$root" \
+              --certify vendor/oumv/packages/conformance/dist/cli/certify.js \
+              --fixtures vendor/oumv/fixtures/conformance-cases.json \
+              --report "cert-fresh/$framework-vite-browser.json"
+          done
+
+      - name: Certify the §8.5 read-only profile in a real browser
+        env:
+          OUMV_CERT_READ_ONLY: '1'
+        run: |
+          for framework in react vue solid; do
+            case "$framework" in
+              react) root=certification/app ;;
+              vue) root=certification/app-vue ;;
+              solid) root=certification/app-solid ;;
+            esac
+            node "packages/vite/scripts/certify-$framework-browser.mjs" \
+              --root "$root" \
+              --certify vendor/oumv/packages/conformance/dist/cli/certify.js \
+              --fixtures vendor/oumv/fixtures/conformance-cases.json \
+              --report "cert-fresh/$framework-vite-readonly-browser.json"
+          done
+
+      # A committed certificate is a claim: the fresh run must reproduce its
+      # verdicts (level, counts, per-case status) before the gate reads it.
+      - name: Compare with the committed certificates
+        run: |
+          node - <<'NODE'
+          const fs = require('node:fs');
+          const path = require('node:path');
+          const committed = 'certification';
+          const fresh = 'cert-fresh';
+          const fields = ['attainedLevel', 'total', 'passed', 'failed', 'levels'];
+          let problems = 0;
+          for (const name of fs.readdirSync(committed).filter((f) => f.endsWith('.json'))) {
+            const want = JSON.parse(fs.readFileSync(path.join(committed, name), 'utf-8'));
+            const freshPath = path.join(fresh, name);
+            if (!fs.existsSync(freshPath)) {
+              console.error(`${name}: committed certificate has no fresh counterpart`);
+              problems++;
+              continue;
+            }
+            const got = JSON.parse(fs.readFileSync(freshPath, 'utf-8'));
+            for (const field of fields) {
+              if (JSON.stringify(got[field]) !== JSON.stringify(want[field])) {
+                console.error(`${name}: ${field} ${JSON.stringify(got[field])} != committed ${JSON.stringify(want[field])}`);
+                problems++;
+              }
+            }
+            const statuses = (report) => Object.fromEntries(report.cases.map((c) => [c.id, c.status]));
+            const wantStatuses = statuses(want);
+            const gotStatuses = statuses(got);
+            for (const [id, status] of Object.entries(wantStatuses)) {
+              if (gotStatuses[id] !== status) {
+                console.error(`${name}: case ${id} is ${gotStatuses[id] ?? 'missing'}, committed ${status}`);
+                problems++;
+              }
+            }
+          }
+          if (problems) process.exit(1);
+          console.log('Browser certificates reproduced');
+          NODE
+
+      # Every capability a manifest advertises must be a PASSED case in that
+      # adapter's own certificate — including deployment.read_only, which only a
+      # read-only run can prove.
+      - name: Cross-check adapter claims against the certificates
+        run: >-
+          node vendor/oumv/scripts/check_adapter_capabilities.mjs
+          --reports cert-fresh
+          --reports certification

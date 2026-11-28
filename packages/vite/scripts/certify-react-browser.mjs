@@ -147,15 +147,30 @@ try {
 
   if (fs.existsSync(reportPath)) {
     const report = JSON.parse(fs.readFileSync(reportPath, 'utf-8'));
+    const readOnly = process.env.OUMV_CERT_READ_ONLY === '1';
     report.environment = {
       ...(report.environment || {}),
       transport: 'http',
       browser: `${browserChannel} (headless)`,
       vite: server.config?.plugins?.length ? 'dev server via vite createServer' : 'unknown',
-      note: 'real browser tab connected: verify dispatches synthetic events and L4 traces come from the bridge',
+      ...(readOnly ? { readOnly: true } : {}),
+      note: readOnly
+        ? 'real browser tab connected with the §8.5 profile: the writing methods are absent and the read-only-* cases prove it'
+        : 'real browser tab connected: verify dispatches synthetic events and L4 traces come from the bridge',
     };
     fs.writeFileSync(reportPath, JSON.stringify(report, null, 2) + '\n');
     console.log(`\nlevel ${report.attainedLevel} · ${report.passed}/${report.total} · report: ${reportPath}`);
+    if (readOnly) {
+      const ro = report.cases.filter((entry) => entry.id.startsWith('read-only-'));
+      const failed = report.cases.filter((entry) => entry.status !== 'passed');
+      if (ro.length !== 6) {
+        console.error(`✗ read-only profile: expected 6 read-only cases, got ${ro.length}`);
+        exitCode = 1;
+      } else if (failed.length) {
+        console.error(`✗ read-only profile failures: ${failed.map((entry) => `${entry.id}: ${entry.error}`).join('; ')}`);
+        exitCode = 1;
+      }
+    }
   }
   exitCode = code;
 } finally {

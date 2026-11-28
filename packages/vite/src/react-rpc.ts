@@ -816,7 +816,10 @@ function workspaceDigest(rootDir: string): string {
           // Wire 1.6.0: §14.1 symbol search over the static discovery index.
           index: { symbols: true },
           // Wire 1.5.0/1.6.0: TTL negotiation, best-effort cancel, idempotent retries.
-          sessions: { ttlSeconds: true, cancel: true, idempotency: true },
+          // §3 idempotency replays applyEdit/previewEdit results, so a read-only
+          // deployment (no mutating methods) must not advertise it: the capability
+          // case would otherwise call a method that answers -32601.
+          sessions: { ttlSeconds: true, cancel: true, idempotency: !readOnly },
         };
         // §3.1: narrow the advertised set to the client's request; an empty
         // intersection stays empty instead of being widened back.
