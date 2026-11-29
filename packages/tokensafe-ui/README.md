@@ -1,10 +1,10 @@
 # tokensafe-ui
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://github.com/tokensafe-dev/tokensafe-ui/blob/main/LICENSE)
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](https://github.com/tokensafe-dev/tokensafe-ui/blob/main/LICENSE)
 [![npm version](https://img.shields.io/npm/v/tokensafe-ui.svg)](https://www.npmjs.com/package/tokensafe-ui)
-[![Protocol: OUMV](https://img.shields.io/badge/protocol-OUMV%20v1.1-brightgreen.svg)](https://github.com/tokensafe-dev/oumv)
+[![Protocol: OUMV](https://img.shields.io/badge/protocol-OUMV%20v1.17--canonical-brightgreen.svg)](https://github.com/tokensafe-dev/oumv)
 
-> **The native reactive micro-framework and runtime for AI coding agents implementing OUMV — the Universal Agent-Runtime Protocol, Frontend Profile (Observe · Understand · Mutate · Verify).**
+> **OUMV Frontend Profile adapters for the stack you already use** — React 18/19, Vue 3, Solid and Angular 20/21/22 through the same zero-footprint Vite bridge, each certified Level 3 in a real browser (50/50 conformance cases, read-only 27/27). Protocol: OUMV — the Universal Agent-Runtime Protocol, Frontend Profile (Observe · Understand · Mutate · Verify).**
 
 Part of the **[TokenSafe](https://github.com/tokensafe-dev)** autonomous agent developer ecosystem.
 
@@ -21,11 +21,11 @@ Traditional frontend frameworks (React, Vue, Angular) were designed for human de
 - **Invisible Causality**: The agent cannot see *why* an element is in a given state or what will break if a state changes.
 - **Fragile Verification Loops**: Verifying a minor UI mutation requires launching heavy, slow browser automation suites.
 
-**`tokensafe-ui`** establishes an isomorphic reactive runtime and natively implements **[OUMV: The Universal Agent-UI Protocol](https://github.com/tokensafe-dev/oumv)** (Observe · Understand · Mutate · Verify) to close the autonomous feedback loop between AI agents and user interfaces.
+**`tokensafe-ui`** establishes an isomorphic reactive runtime and natively implements **[OUMV: the Universal Agent-Runtime Protocol (UARP), Frontend Profile](https://github.com/tokensafe-dev/oumv)** (Observe · Understand · Mutate · Verify) to close the autonomous feedback loop between AI agents and user interfaces.
 
 ---
 
-## OUMV: The Universal Agent-UI Protocol Architecture
+## OUMV Frontend Profile Architecture
 
 ```
 ┌────────────────────────────────────────────────────────────────────────┐
@@ -52,7 +52,8 @@ Progressive context disclosure guarantees the agent never wastes tokens:
 - **L4 (Runtime Traces)**: Event stream, signal mutations, and active subscriptions.
 
 ### 2. UNDERSTAND: Dynamic Dependency Graph & Causality Telemetry
-- **Dynamic Reactive Signals Graph**: Tracks runtime dependencies (`signal -> computed -> effect -> DOM binding`) without relying solely on static AST imports.
+- **Dynamic Reactive Signals Graph**: Tracks runtime dependencies (`signal -> computed -> effect -> DOM binding`) with topological depth (`level`) and ownership scope isolation (`scopeId`) without relying solely on static AST imports.
+- **Glitch-Free Topological Ordering**: Multi-phase scheduler resolves diamond dependency convergence without transient intermediate states.
 - **Runtime Causality Inspector (`why_state`)**: Identifies root causes of UI states (e.g., *"Why is the Submit button disabled?"* $\rightarrow$ validation invariant failure in `email` field).
 
 ### 3. MUTATE: Symbol-Level Edits with Optimistic Concurrency Control (OCC)
@@ -176,32 +177,141 @@ elements:
   - button#btn-save: "Save" [action: save]
 ```
 
+### Standalone Reactive Primitives & Scopes (Substrate API)
+
+For advanced state architectures, data pipelines, and fine-grained logic outside components, `tokensafe-ui` exposes a zero-dependency, glitch-free reactive substrate:
+
+```typescript
+import {
+  signal,
+  computed,
+  effect,
+  batch,
+  untrack,
+  createRoot,
+  createScope,
+  onCleanup,
+} from 'tokensafe-ui';
+
+// 1. Signals & Glitch-Free Topological Computeds
+const source = signal(1);
+const a = computed(() => source.value * 2);
+const b = computed(() => source.value * 3);
+
+// Diamond convergence: evaluated strictly ONCE without transient intermediate states
+const sum = computed(() => a.value + b.value);
+
+// 2. Controlled Lifecycle: Explicit Disposal
+sum.dispose(); // Unhooks runner from 'a' and 'b' to guarantee zero memory leaks
+
+// 3. Reactive Scopes & Ownership Tree
+createRoot((dispose) => {
+  const { scope } = createScope(() => {
+    effect(() => {
+      // 4. untrack: read state without registering unwanted subscriptions
+      const current = a.value;
+      const debugCount = untrack(() => source.value);
+      console.log(`a=${current}, debug=${debugCount}`);
+    });
+
+    onCleanup(() => {
+      console.log('Scope teardown: cleanly unregistering child effects & computeds');
+    });
+  });
+
+  // Cascading cleanup of the entire child tree
+  dispose();
+});
+
+// 5. Atomic Multi-Field Batching (Also integrated into Component.dispatch())
+batch(() => {
+  source.value = 10;
+});
+```
+
 ---
 
-## Agent Usability Benchmark (AUB): React vs. TokenSafe UI
+## Frontend Adapters: React, Vue, Solid & Angular Retrofit
 
-To scientifically test whether TokenSafe UI accelerates autonomous AI development rather than merely saving reading tokens, the **Agent Usability Benchmark (AUB / AUI-Bench)** evaluates autonomous AI coding agents solving identical, production-grade tasks on both **React 18/19** and **TokenSafe UI**.
+`tokensafe-ui` is the **OUMV Frontend Profile accumulator**: adapters for React, Vue, Solid and Angular plus the Vite bridge, with zero-rewrite retrofit adapters for existing applications:
 
-### Comparative Scorecard (12-Assertion Shared Behavioral Oracle)
+### 1. React Adapter (`tokensafe-ui/react`)
+Connects React components, hooks, and stores to OUMV:
+- **Zustand**: `connectZustand(useCartStore, { name: 'cart' })`
+- **Redux / Redux Toolkit**: `connectRedux(store, { actionCreators: { ... } })`
+- **useReducer**: `connectReducer([state, dispatch], { name: 'orderReducer' })`
+- **React Context**: `connectContext(contextValue, { name: 'authContext' })`
+- **Static Discovery**: `scanSourceForComponents(source, filePath)` extracts components and routes directly from TSX/JSX AST via Babel without running a headless browser.
 
-| Metric | React 18/19 Baseline | TokenSafe UI (OUMV) | Delta |
-| :--- | :---: | :---: | :---: |
-| **Autonomous Efficiency Ratio (AER)** | $1.0\times$ | **$7.62\times$ (WINNER)** | **+662% higher yield** |
-| **Functional Yield / 1k Tokens (FYpT)** | `0.3687` | **`2.8103`** | **+662% productivity** |
-| **Total Tokens Consumed** | `32,550` | **`4,270`** | **-86.9% tokens saved** |
-| **Agent Iterations (Turns to Green)** | `6` | **`3`** | **-50% fewer roundtrips** |
-| **Diagnostics Errors Encountered** | `3` | **`0`** | **Zero syntax or type errors** |
-| **Regressions Encountered** | `2` | **`0`** | **Zero broken tests** |
-| **Self-Recovery Rate (SRR)** | `100%` | **`100%`** | **100% resilient** |
-| **Estimated Run Cost (USD)** | `$0.1502` | **`$0.0262`** | **-82.6% cost reduction** |
+### 2. Vue Adapter (`@tokensafe-ui/oumv/vue` + the Vite bridge)
+Registers Vue 3 components and Pinia stores for the in-process adapter, and the same
+`tokensafeUi()` plugin line serves the OUMV endpoints for a Vue app
+(`framework: 'vue'` or auto-detected). The Vue bridge reads the app instance Vue's dev
+build leaves on the mount element, so components need no instrumentation; registered
+stores give `oumv/verify` real actions and state diffs. Certified Level 3 in a real
+browser: `certification/vue-vite-browser.json` — 50/50 cases, fixtures v19.
 
-$$\text{FYpT} = \frac{\text{Passed Functional Assertions}}{\text{Total Tokens Spent}} \times 1,000$$
-
-$$\text{Autonomous Efficiency Ratio (AER)} = \frac{\text{FYpT}_{\text{TokenSafe}}}{\text{FYpT}_{\text{React}}} = \mathbf{7.62\times}$$
+### 3. Vite Dev-Server Bridge (`tokensafe-ui/vite`)
+Automatically mounts `/__oumv/rpc` and generates session token descriptors (`.tokensafe/runtime.json`, mode `0600`) in dev mode. The same plugin line serves Solid (`framework: 'solid'`, dev-build owner tree) and Angular (`framework: 'angular'`, dev-build `window.ng` discovery plus a static `@Component` scanner for file/class ranges; Vite/Analog dev server only — Angular CLI `ng serve` is out of scope).
 
 ---
 
-## Empirical Case Study: Autonomous MCP Debugging in Order Checkout (v0.2.0)
+## Measured results
+
+### 1. Conformance: Level 3 in a real browser
+
+`certification/react-vite-browser.json` — **50/50 cases (fixtures v19), Level 3**, produced by
+`packages/vite/scripts/certify-react-browser.mjs`: it starts the committed
+`certification/app` through Vite, opens it in headless Chrome, waits for the bridge and
+runs `oumv-certify --url` against the dev server. `oumv/verify` dispatches real synthetic
+events, and L4 traces are the ones the bridge actually recorded.
+
+The Vue run is the same shape: `certification/vue-vite-browser.json` — **50/50, Level 3**,
+from `packages/vite/scripts/certify-vue-browser.mjs` over `certification/app-vue`. Solid and
+Angular add `certification/solid-vite-browser.json` and `angular-vite-browser.json` (both
+**50/50**, Angular through `@analogjs/vite-plugin-angular` and `window.ng` discovery), each
+with a 27/27 read-only counterpart.
+
+The offline stdio run (`certification/react-vite.json`) attains Level 1 for a reason worth
+stating: `oumv/verify` answers `-32008` without a browser tab and L4/causality have no
+traces, so the four browser-only failures are named in the report instead of hidden.
+
+### 2. Adapter latency (measured on `certification/app`)
+
+| Operation | Before | After |
+| :--- | ---: | ---: |
+| `getSource`, first call | 198.5 ms | **0.1 ms** |
+| `applyEdit`, first call | 202.8 ms | **7.2 ms** (preload window) / 1.2 ms warm |
+| `observe` L1 | 1.9 ms | 1.6 ms |
+
+The first two were dominated by importing the 216 KB MCP bundle just to resolve a path;
+the controller now carries a local realpath jail and imports the edit engine only for
+edits, warming it in the background at startup.
+
+### 3. Agent-level benchmark: measured
+
+3 regression tasks × 3 runs × 2 arms on `deepseek-chat` (temperature 0). Each session starts
+from a throwaway copy of the sandbox and the real 12-assertion oracle is re-run after every
+step. Both arms get the same search/read/write/command tools and the same bug report
+(including a repro); the `oumv` arm additionally gets `observe`/`getSource`/`applyEdit` from
+the shipped static controller over stdio. Tokens and cost are the provider's `usage` payload.
+
+| Arm | Solved | Mean steps | Mean input tokens | Mean output tokens | Cost |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| `baseline` | 9/9 | 4.8 | 17,541 | 1,574 | $0.0316 |
+| `oumv` | 9/9 | 3.4 | 7,938 | 1,465 | $0.0235 |
+| **Delta** | — | **−29.2%** | **−54.7%** | −6.9% | **−25.6%** |
+
+Deterministic adapter numbers (no model): `getSource` on one symbol returns **634 chars** where
+the file is **4,483**; `getSource` answers in **1.0 ms** against **874 ms** for the oracle run;
+a stale `expectedVersion` is rejected with `-32001`. Per-task table, method and limits:
+[benchmarks/REACT_AGENT_MATRIX.md](benchmarks/REACT_AGENT_MATRIX.md).
+
+The earlier AER scorecard (7.62×/21.0×) was computed from **replay traces**, not from a
+measured agent run, so it stays withdrawn: the replay harness (`pnpm aub:replay`) is a
+regression check, not a productivity claim.
+
+### Empirical Case Study: Autonomous MCP Debugging in Order Checkout (v0.2.0)
 
 In a real-world validation run on `OrderCheckout.tsx` (featuring Zod validation, multi-category item filtering, and `latest-wins` asynchronous coupon lookup), an autonomous AI agent with **zero filesystem permissions** was tasked with finding and fixing an intentional logic bug strictly through `tokensafe-ui` CLI and MCP tools:
 
@@ -211,7 +321,7 @@ In a real-world validation run on `OrderCheckout.tsx` (featuring Zod validation,
 4. **Mutate (`tokensafe_patch_component`)**: Agent applied a semantic AST patch to the `applyDiscount` reducer (`Math.max(0, s.subtotal - discountAmount + s.shippingFee)`). TokenSafe UI executed automated Biome formatting and hot-reloaded the SSR component in-memory with signal states preserved.
 5. **Verify on First Attempt (`tokensafe_test_action`)**: Agent re-tested the action. Execution passed on the **FIRST ATTEMPT in `0.33 ms`** with structured state transition `total: 327 -> 223`.
 
-👉 Read the complete step-by-step trace in [docs/case-studies/2026-11-23-autonomous-mcp-agent-debugging.md](https://github.com/tokensafe-dev/tokensafe-ui/blob/main/docs/case-studies/2026-11-23-autonomous-mcp-agent-debugging.md).
+👉 Read the complete step-by-step trace in [docs/case-studies/2026-11-23-autonomous-mcp-agent-debugging.md](docs/case-studies/2026-11-23-autonomous-mcp-agent-debugging.md).
 
 ---
 
@@ -219,8 +329,12 @@ In a real-world validation run on `OrderCheckout.tsx` (featuring Zod validation,
 
 - [x] **P0: Core Reactive Substrate & Observer Foundation**
   - [x] Micro-signals implementation (dependency-free, zero-closure traps).
+  - [x] Glitch-free topological scheduler (phased execution: computeds by level → effects → DOM).
+  - [x] Reactive ownership tree & scopes (`createRoot`, `createScope`, `onCleanup`).
+  - [x] Leak-free computeds with explicit `.dispose()` and `untrack()` API.
+  - [x] Atomic multi-field state transactions via `batch()` in component dispatchers.
   - [x] Virtual DOM / Direct Reactive DOM mounting.
-  - [x] Control-flow reactive primitives (`Show`, `For`, `Portal`, `ErrorBoundary`).
+  - [x] Control-flow reactive primitives (`Show`, `For`, `Portal`, `ErrorBoundary`) with branch/item scope disposal.
   - [x] Component contract specification (`defineComponent`, schema validation).
   - [x] Multi-Level Observer L0–L2 (`getSemanticSnapshot`, `getPulse`, `getComponentContract`).
   - [x] Vite plugin & DevServer JSON-RPC bridge.
@@ -236,8 +350,11 @@ In a real-world validation run on `OrderCheckout.tsx` (featuring Zod validation,
   - [x] Native OUMV Protocol Adapter (`tokensafe-ui/oumv`).
   - [x] Observer L3 (Isolated Source) & L4 (Runtime Traces).
 - [ ] **P3: Ecosystem & Benchmarking**
-  - [ ] AUI-Bench autonomous agent benchmark suite.
-  - [ ] React / Vue adapters for the OUMV protocol.
+  - [x] AUI-Bench autonomous agent benchmark suite.
+  - [x] React adapter for the OUMV protocol (Level 3, certified in a real browser).
+  - [x] Vue adapter: Vite bridge, wire 1.8.0 (patch mode, source windows) and Level 3 certification.
+  - [x] Solid adapter: owner-tree discovery and Level 3 certification.
+  - [x] Angular adapter: `window.ng` discovery, `@Component` static index and Level 3 certification (Vite/Analog).
   - [x] Isomorphic SSR hydration runtime (`renderToString` + `hydrate`).
   - [x] Two-way form binding helpers (`bind`).
   - [x] Scaffolding CLI (`create-tokensafe-ui`).
@@ -246,4 +363,8 @@ In a real-world validation run on `OrderCheckout.tsx` (featuring Zod validation,
 
 ## License
 
-[MIT](LICENSE) © 2026 TokenSafe & Contributors
+[Apache-2.0](LICENSE) © 2026 TokenSafe & Contributors
+
+`packages/create-tokensafe-ui` remains MIT: that grant was issued before the repository moved
+to Apache-2.0 and cannot be revoked. "OUMV Certified" and the certification badge are marks
+and are not licensed by either grant.

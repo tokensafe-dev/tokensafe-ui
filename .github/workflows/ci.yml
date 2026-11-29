@@ -38,6 +38,12 @@ jobs:
       - name: Run verification test suite
         run: pnpm test
 
+      # npm publishes packages/tokensafe-ui/README.md as the package page. It had
+      # drifted into an MIT-badged, React/Vue-only copy while the repository README
+      # announced Apache-2.0 and four adapters. One file now.
+      - name: The npm README is the repository README
+        run: diff -u README.md packages/tokensafe-ui/README.md
+
   certification:
     name: Browser certificates are reproducible
     runs-on: ubuntu-latest
