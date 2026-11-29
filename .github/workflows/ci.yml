@@ -133,7 +133,9 @@ jobs:
           const path = require('node:path');
           const committed = 'certification';
           const fresh = 'cert-fresh';
-          const fields = ['attainedLevel', 'total', 'passed', 'failed', 'levels'];
+          // specVersion/fixtureVersion are part of the claim: a certificate produced from an
+          // older fixture set must not pass as current (a stale react-vue pair did).
+          const fields = ['attainedLevel', 'total', 'passed', 'failed', 'levels', 'specVersion', 'fixtureVersion'];
           let problems = 0;
           for (const name of fs.readdirSync(committed).filter((f) => f.endsWith('.json'))) {
             const want = JSON.parse(fs.readFileSync(path.join(committed, name), 'utf-8'));

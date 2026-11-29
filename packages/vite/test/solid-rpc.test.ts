@@ -69,7 +69,7 @@ export default function App() {
     const controller = createSolidOumvController({ rootDir: tmpDir });
     const hs = await controller.handleRpcPayload({ id: 1, method: 'oumv/handshake' });
 
-    expect(hs.body.result.protocolVersion).toBe('1.7.0');
+    expect(hs.body.result.protocolVersion).toBe('1.8.0');
     expect(hs.body.result.runtimeInfo).toMatchObject({ name: 'solid', framework: 'Solid + Vite' });
     expect(hs.body.result.runtimeInfo.version).toBe('^1.9.20');
     expect(hs.body.result.capabilities.observe.levels).toEqual(['L0', 'L1', 'L2', 'L3', 'L4']);
@@ -85,6 +85,7 @@ export default function App() {
       ttlSeconds: true,
       cancel: true,
       idempotency: true,
+      rateLimit: true,
     });
     expect(controller.solidVersion).toBe('^1.9.20');
   });

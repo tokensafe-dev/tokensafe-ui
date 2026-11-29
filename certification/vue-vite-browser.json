@@ -1,10 +1,10 @@
 {
   "adapterName": "frontend/vue",
   "framework": "vue",
-  "specVersion": "1.6.0",
-  "fixtureVersion": 15,
-  "total": 47,
-  "passed": 47,
+  "specVersion": "1.8.0",
+  "fixtureVersion": 19,
+  "total": 50,
+  "passed": 50,
   "failed": 0,
   "skipped": 0,
   "attainedLevel": 3,
@@ -230,8 +230,23 @@
       "status": "passed"
     },
     {
+      "id": "build-returns-status-and-diagnostics",
+      "level": 3,
+      "status": "passed"
+    },
+    {
+      "id": "apply-edit-inline-verify",
+      "level": 2,
+      "status": "passed"
+    },
+    {
       "id": "expired-session-is-rejected",
       "level": 3,
+      "status": "passed"
+    },
+    {
+      "id": "rate-limited-answers-retry-after",
+      "level": 1,
       "status": "passed"
     },
     {
@@ -250,7 +265,7 @@
       "status": "passed"
     }
   ],
-  "generatedAt": "2026-11-28T14:14:17.804Z",
+  "generatedAt": "2026-11-29T13:26:32.696Z",
   "environment": {
     "transport": "http",
     "profile": "frontend",

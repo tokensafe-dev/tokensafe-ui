@@ -152,7 +152,7 @@ describe('@tokensafe-ui/vite - Vue OUMV support (wire 1.6.0)', () => {
       params: { protocolVersion: '1.0.0' },
     });
     const result = handshake.body.result;
-    expect(result.protocolVersion).toBe('1.7.0');
+    expect(result.protocolVersion).toBe('1.8.0');
     expect(result.profile).toBe('frontend');
     expect(result.sessionId).toMatch(/^sess-/);
     expect(result.capabilities.observe.levels).toContain('L3');

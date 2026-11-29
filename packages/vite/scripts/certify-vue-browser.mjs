@@ -151,8 +151,9 @@ function probe() {
     `@${markersFile}`,
     '--report',
     reportPath,
+    // Level 3 is the claim these certificates make: a drop must fail the run.
     '--min-level',
-    '1',
+    '3',
     '--browser',
     '--timeout',
     process.env.OUMV_CERT_TIMEOUT || '30000',

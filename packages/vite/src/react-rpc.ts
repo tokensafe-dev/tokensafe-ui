@@ -1,7 +1,9 @@
 import type { ViteDevServer } from 'vite';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { spawn } from 'node:child_process';
 import * as parser from '@babel/parser';
 // Static discovery + contracts are solid-free entry points: importing the oumv
 // index here would evaluate the native runtime for a React-only project.
@@ -176,6 +178,8 @@ const ERR_RUNTIME_UNAVAILABLE = -32008;
 const ERR_RESOURCE_NOT_FOUND = -32009;
 const ERR_STALE_RESOURCE_VERSION = -32010;
 const ERR_VALIDATION_FAILED = -32011;
+/** §3.2 (wire 1.8.0): the per-session request budget is exhausted. */
+const ERR_RATE_LIMITED = -32012;
 const ERR_INVALID_PARAMS = -32602;
 const ERR_METHOD_NOT_FOUND = -32601;
 const ERR_INTERNAL = -32603;
@@ -427,14 +431,18 @@ export function createReactOumvController(options: ReactRpcOptions) {
   const profile = options.profile ?? REACT_RUNTIME_PROFILE;
   const runtimeVersion = readFrameworkVersion(rootDir, profile);
   // Wire 1.7.0 `mutate.inlineVerify`: the dispatch path exists when a DevServer WS
-  // bridge is present, but the capability is NOT advertised. The browser
-  // certificate proved why: the conformance capability phase runs without a page
-  // bound to the bridge, so the same request that advertises a verdict answers
-  // verifyError instead. Advertising a verdict this deployment cannot always
-  // produce would be a false claim; the parameter keeps working when a page is
-  // attached, and a client that sends it gets verify or verifyError honestly.
+  // Wire 1.8.0: the capability is advertised per handshake, and only while a page
+  // is actually attached — a bridge that exists but has no page cannot answer the
+  // probe, so advertising then would be a false claim. The conformance browser run
+  // binds its tab before the handshake, which is what makes the case provable.
   const canInlineVerify = !readOnly && Boolean(server);
-  const advertisesInlineVerify = false;
+  const advertisesInlineVerify = () => {
+    try {
+      return canInlineVerify && isBrowserConnected();
+    } catch {
+      return false;
+    }
+  };
   // applyEdit is the only path that needs the edit engine; warm it in the
   // background so the first mutation does not pay the bundle import.
   setTimeout(() => {
@@ -795,6 +803,12 @@ export function createReactOumvController(options: ReactRpcOptions) {
 
   const sessions = new Map<string, number>();
 
+  /**
+   * §3.2 (wire 1.8.0): per-session request budget -> {limit, windowStart, used}.
+   * A refused call never reaches the method; handshake is never charged.
+   */
+  const rateBudgets = new Map<string, { limit: number; windowStart: number; used: number }>();
+
 /**
  * §3 idempotent retries (wire 1.6.0): per-session key -> first final result.
  * A retried mutation replays the original answer instead of re-applying it.
@@ -844,6 +858,10 @@ function workspaceDigest(rootDir: string): string {
   return 'sha256:' + crypto.createHash('sha256').update(entries.join('\n')).digest('hex');
 }
   const SESSION_TTL_SECONDS = 3600;
+  // §3.2 (wire 1.8.0): default per-session request budget. A client may ask for a
+  // stricter one; it can never loosen it.
+  const RATE_LIMIT_REQUESTS = 600;
+  const RATE_WINDOW_SECONDS = 60;
 
   /** Canonical envelope for every method: extras belong inside `data`, never beside it. */
   const normalizeResult = (method: string, out: { statusCode: number; body: any }) => {
@@ -917,12 +935,32 @@ function workspaceDigest(rootDir: string): string {
       const expiresAt = sessions.get(String(params.sessionId));
       if (!expiresAt || Date.now() > expiresAt) {
         sessions.delete(String(params.sessionId));
+        rateBudgets.delete(String(params.sessionId));
         return rpcError(
           id,
           ERR_VALIDATION_FAILED,
           'VALIDATION_FAILED: unknown or expired sessionId — re-run oumv/handshake',
           { reason: 'session_expired', sessionId: params.sessionId }
         );
+      }
+      // §3.2 (wire 1.8.0): the budget is charged after validation (an expired session
+      // is -32011, never -32012) and before dispatch, so a refused call never runs.
+      const budget = rateBudgets.get(String(params.sessionId));
+      if (budget && budget.limit > 0) {
+        const now = Date.now();
+        if (now - budget.windowStart >= RATE_WINDOW_SECONDS * 1000) {
+          budget.windowStart = now;
+          budget.used = 0;
+        }
+        if (budget.used >= budget.limit) {
+          return rpcError(
+            id,
+            ERR_RATE_LIMITED,
+            'RATE_LIMITED: per-session request limit exhausted — retry after the hint',
+            { reason: 'rate_limited', retryAfterMs: Math.max(budget.windowStart + RATE_WINDOW_SECONDS * 1000 - now, 1) }
+          );
+        }
+        budget.used += 1;
       }
     }
 
@@ -935,11 +973,11 @@ function workspaceDigest(rootDir: string): string {
           const [majorRaw, minorRaw] = requestedVersion.split('.');
           const major = Number(majorRaw);
           const minor = Number(minorRaw);
-          if (!Number.isInteger(major) || !Number.isInteger(minor) || major !== 1 || minor > 7) {
+          if (!Number.isInteger(major) || !Number.isInteger(minor) || major !== 1 || minor > 8) {
             return rpcError(
               id,
               ERR_UNSUPPORTED,
-              `UNSUPPORTED_CAPABILITY: protocol version ${requestedVersion} (this runtime serves 1.7.0)`,
+              `UNSUPPORTED_CAPABILITY: protocol version ${requestedVersion} (this runtime serves 1.8.0)`,
             );
           }
         }
@@ -949,6 +987,14 @@ function workspaceDigest(rootDir: string): string {
         const grantedTtl =
           Number.isFinite(rawTtl) && rawTtl > 0 ? Math.min(Math.max(Math.floor(rawTtl), 1), 86400) : SESSION_TTL_SECONDS;
         sessions.set(sessionId, Date.now() + grantedTtl * 1000);
+        // Wire 1.8.0: the client may ask for a stricter budget; it can never loosen
+        // the default, and the granted value is what it may rely on.
+        const rawLimit = Number(params?.rateLimitRequests);
+        const grantedLimit =
+          Number.isFinite(rawLimit) && rawLimit > 0
+            ? Math.min(Math.max(Math.floor(rawLimit), 1), RATE_LIMIT_REQUESTS)
+            : RATE_LIMIT_REQUESTS;
+        rateBudgets.set(sessionId, { limit: grantedLimit, windowStart: Date.now(), used: 0 });
         // §8.5 (read-only deployment, wire 1.6.0): the mutating methods are not
         // registered, so the handshake advertises `readOnly: true` and omits
         // `mutate`/`verify`. The shipped default profile stays read-write.
@@ -969,9 +1015,9 @@ function workspaceDigest(rootDir: string): string {
                   ephemeralDispatch: true,
                   preview: true,
                   multiFile: true,
-                  ...(advertisesInlineVerify ? { inlineVerify: true } : {}),
+                  ...(advertisesInlineVerify() ? { inlineVerify: true } : {}),
                 },
-                verify: { multiMetric: true, surfaceDiff: true },
+                verify: { multiMetric: true, surfaceDiff: true, build: true },
               }),
           // Wire 1.6.0: §14.1 symbol search over the static discovery index.
           index: { symbols: true },
@@ -979,7 +1025,7 @@ function workspaceDigest(rootDir: string): string {
           // §3 idempotency replays applyEdit/previewEdit results, so a read-only
           // deployment (no mutating methods) must not advertise it: the capability
           // case would otherwise call a method that answers -32601.
-          sessions: { ttlSeconds: true, cancel: true, idempotency: !readOnly },
+          sessions: { ttlSeconds: true, cancel: true, idempotency: !readOnly, rateLimit: true },
         };
         // §3.1: narrow the advertised set to the client's request; an empty
         // intersection stays empty instead of being widened back.
@@ -995,10 +1041,11 @@ function workspaceDigest(rootDir: string): string {
           }
         }
         return rpcSuccess(id, {
-          protocolVersion: '1.7.0',
+          protocolVersion: '1.8.0',
           profile: 'frontend',
           sessionId,
           ttlSeconds: grantedTtl,
+          rateLimit: { requests: grantedLimit, windowSeconds: RATE_WINDOW_SECONDS },
           runtimeInfo: {
             name: profile.runtimeName,
             version: runtimeVersion,
@@ -1972,6 +2019,73 @@ function workspaceDigest(rootDir: string): string {
         // nothing is observably in-flight — the contract says that is a result.
         if (params?.target === 'last') return rpcSuccess(id, { cancelled: false, finished: true });
         return rpcSuccess(id, { cancelled: false, requestId: params?.requestId });
+      }
+
+      case 'oumv/build': {
+        // §14.3 `oumv/build`: run the project's build and answer the compiler's
+        // verdict. The output goes to a temp directory, so certifying the capability
+        // never dirties the project; a timeout is a failure, never a hanging call.
+        const timeoutMs = Math.min(Math.max(Number(params?.timeoutMs) || 120_000, 1_000), 600_000);
+        const viteBin = path.join(rootDir, 'node_modules', '.bin', 'vite');
+        const outDir = path.join(os.tmpdir(), `oumv-build-${process.pid}-${Date.now()}`);
+        const command = fs.existsSync(viteBin)
+          ? `${viteBin} build --outDir ${outDir} --emptyOutDir --logLevel error`
+          : 'npm run build --silent';
+        const started = Date.now();
+        const outcome = await new Promise<{ code: number | null; output: string; timedOut: boolean }>((settle) => {
+          let output = '';
+          let done = false;
+          const child = spawn(command, { cwd: rootDir, shell: true, env: { ...process.env, CI: '1', FORCE_COLOR: '0' } });
+          const timer = setTimeout(() => {
+            if (done) return;
+            done = true;
+            child.kill('SIGKILL');
+            settle({ code: null, output, timedOut: true });
+          }, timeoutMs);
+          child.stdout?.on('data', (chunk) => {
+            output += String(chunk);
+          });
+          child.stderr?.on('data', (chunk) => {
+            output += String(chunk);
+          });
+          child.on('error', (error) => {
+            if (done) return;
+            done = true;
+            clearTimeout(timer);
+            settle({ code: 127, output: `${output}${String(error)}`, timedOut: false });
+          });
+          child.on('close', (code) => {
+            if (done) return;
+            done = true;
+            clearTimeout(timer);
+            settle({ code, output, timedOut: false });
+          });
+        });
+        fs.rmSync(outDir, { recursive: true, force: true });
+        const diagnostics: Array<Record<string, unknown>> = [];
+        if (outcome.timedOut) {
+          diagnostics.push({ severity: 'error', source: 'build', message: `build exceeded ${timeoutMs} ms`, tool: command });
+        } else if (outcome.code !== 0) {
+          const tail = outcome.output
+            .split('\n')
+            .map((line) => line.trim())
+            .filter(Boolean)
+            .slice(-5)
+            .join(' ')
+            .slice(0, 600);
+          diagnostics.push({
+            severity: 'error',
+            source: 'build',
+            message: tail || `build exited with ${outcome.code}`,
+            tool: command,
+          });
+        }
+        return rpcSuccess(id, {
+          status: outcome.timedOut || outcome.code !== 0 ? 'failed' : 'passed',
+          command,
+          diagnostics,
+          durationMs: Date.now() - started,
+        });
       }
 
       case 'oumv/applyEdit':

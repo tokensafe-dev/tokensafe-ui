@@ -1,7 +1,9 @@
 import type { ViteDevServer } from 'vite';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { spawn } from 'node:child_process';
 import * as parser from '@babel/parser';
 import { scanSourceForComponents } from '@tokensafe-ui/oumv/static';
 import { getCanonicalWorkspaceRoot } from './runtime-store.js';
@@ -22,6 +24,8 @@ const ERR_RUNTIME_UNAVAILABLE = -32008;
 const ERR_RESOURCE_NOT_FOUND = -32009;
 const ERR_STALE_RESOURCE_VERSION = -32010;
 const ERR_VALIDATION_FAILED = -32011;
+/** §3.2 (wire 1.8.0): the per-session request budget is exhausted. */
+const ERR_RATE_LIMITED = -32012;
 const ERR_INVALID_PARAMS = -32602;
 const ERR_METHOD_NOT_FOUND = -32601;
 const ERR_INTERNAL = -32603;
@@ -411,13 +415,17 @@ export function createVueOumvController(options: VueRpcOptions) {
   const rootDir = getCanonicalWorkspaceRoot(options.rootDir);
   const { server } = options;
   const readOnly = options.readOnly === true;
-  // Wire 1.7.0 `mutate.inlineVerify`: the dispatch path exists with a DevServer WS
-  // bridge, but the capability is not advertised — the browser certificate runs
-  // the capability phase without a page bound to the bridge, where the request
-  // answers verifyError instead of a verdict. The parameter still works when a
-  // page is attached; the handshake does not promise it.
+  // Wire 1.8.0: advertised per handshake, and only while a page is attached — a
+  // bridge with no page cannot answer the probe, so promising it then would be a
+  // false claim. The browser certificate binds its tab before the handshake.
   const canInlineVerify = !readOnly && Boolean(server);
-  const advertisesInlineVerify = false;
+  const advertisesInlineVerify = () => {
+    try {
+      return canInlineVerify && isBrowserConnected();
+    } catch {
+      return false;
+    }
+  };
   const packagePath = path.join(rootDir, 'package.json');
   let vueVersion = '3.x';
   try {
@@ -717,6 +725,11 @@ export function createVueOumvController(options: VueRpcOptions) {
 
   const sessions = new Map<string, number>();
 
+  /**
+   * §3.2 (wire 1.8.0): per-session request budget -> {limit, windowStart, used}.
+   */
+  const rateBudgets = new Map<string, { limit: number; windowStart: number; used: number }>();
+
 /**
  * §3 idempotent retries (wire 1.6.0): per-session key -> first final result.
  */
@@ -765,6 +778,9 @@ function workspaceDigest(rootDir: string): string {
   return 'sha256:' + crypto.createHash('sha256').update(entries.join('\n')).digest('hex');
 }
   const SESSION_TTL_SECONDS = 3600;
+  // §3.2 (wire 1.8.0): default per-session request budget (tighter only).
+  const RATE_LIMIT_REQUESTS = 600;
+  const RATE_WINDOW_SECONDS = 60;
 
   const findComponent = (index: VueStaticIndex, targetRaw: string) => {
     const target = targetRaw.replace(/^frontend\.component:/, '');
@@ -884,12 +900,31 @@ function workspaceDigest(rootDir: string): string {
       const expiresAt = sessions.get(String(params.sessionId));
       if (!expiresAt || Date.now() > expiresAt) {
         sessions.delete(String(params.sessionId));
+        rateBudgets.delete(String(params.sessionId));
         return rpcError(
           id,
           ERR_VALIDATION_FAILED,
           'VALIDATION_FAILED: unknown or expired sessionId — re-run oumv/handshake',
           { reason: 'session_expired', sessionId: params.sessionId }
         );
+      }
+      // §3.2 (wire 1.8.0): charged after validation, before dispatch.
+      const budget = rateBudgets.get(String(params.sessionId));
+      if (budget && budget.limit > 0) {
+        const now = Date.now();
+        if (now - budget.windowStart >= RATE_WINDOW_SECONDS * 1000) {
+          budget.windowStart = now;
+          budget.used = 0;
+        }
+        if (budget.used >= budget.limit) {
+          return rpcError(
+            id,
+            ERR_RATE_LIMITED,
+            'RATE_LIMITED: per-session request limit exhausted — retry after the hint',
+            { reason: 'rate_limited', retryAfterMs: Math.max(budget.windowStart + RATE_WINDOW_SECONDS * 1000 - now, 1) }
+          );
+        }
+        budget.used += 1;
       }
     }
 
@@ -901,8 +936,8 @@ function workspaceDigest(rootDir: string): string {
           const [majorRaw, minorRaw] = requested.split('.');
           const major = Number(majorRaw);
           const minor = Number(minorRaw);
-          if (!Number.isInteger(major) || !Number.isInteger(minor) || major !== 1 || minor > 7) {
-            return rpcError(id, ERR_UNSUPPORTED, `UNSUPPORTED_CAPABILITY: protocol version ${requested} (this runtime serves 1.7.0)`);
+          if (!Number.isInteger(major) || !Number.isInteger(minor) || major !== 1 || minor > 8) {
+            return rpcError(id, ERR_UNSUPPORTED, `UNSUPPORTED_CAPABILITY: protocol version ${requested} (this runtime serves 1.8.0)`);
           }
         }
         const sessionId = `sess-${crypto.randomBytes(8).toString('hex')}`;
@@ -911,6 +946,13 @@ function workspaceDigest(rootDir: string): string {
         const grantedTtl =
           Number.isFinite(rawTtl) && rawTtl > 0 ? Math.min(Math.max(Math.floor(rawTtl), 1), 86400) : SESSION_TTL_SECONDS;
         sessions.set(sessionId, Date.now() + grantedTtl * 1000);
+        // Wire 1.8.0: a requested budget only ever tightens the default.
+        const rawLimit = Number(params?.rateLimitRequests);
+        const grantedLimit =
+          Number.isFinite(rawLimit) && rawLimit > 0
+            ? Math.min(Math.max(Math.floor(rawLimit), 1), RATE_LIMIT_REQUESTS)
+            : RATE_LIMIT_REQUESTS;
+        rateBudgets.set(sessionId, { limit: grantedLimit, windowStart: Date.now(), used: 0 });
         // §8.5 (read-only deployment, wire 1.6.0): the mutating methods are not
         // registered, so the handshake advertises `readOnly: true` and omits
         // `mutate`/`verify`. The shipped default profile stays read-write.
@@ -927,16 +969,16 @@ function workspaceDigest(rootDir: string): string {
                   preview: true,
                   ephemeralDispatch: true,
                   multiFile: true,
-                  ...(advertisesInlineVerify ? { inlineVerify: true } : {}),
+                  ...(advertisesInlineVerify() ? { inlineVerify: true } : {}),
                 },
-                verify: { multiMetric: true, surfaceDiff: true },
+                verify: { multiMetric: true, surfaceDiff: true, build: true },
               }),
           // Wire 1.6.0: §14.1 symbol search over the static Vue index.
           index: { symbols: true },
           // Wire 1.5.0: the handshake honours sessionTtlSeconds and echoes ttlSeconds.
           // §3 idempotency replays applyEdit/previewEdit results, so a read-only
           // deployment (no mutating methods) must not advertise it.
-          sessions: { ttlSeconds: true, cancel: true, idempotency: !readOnly },
+          sessions: { ttlSeconds: true, cancel: true, idempotency: !readOnly, rateLimit: true },
         };
         const requestedCapabilities = params?.requestedCapabilities;
         if (requestedCapabilities && typeof requestedCapabilities === 'object') {
@@ -946,10 +988,11 @@ function workspaceDigest(rootDir: string): string {
           if (formats.length > 0) capabilities.observe.formats = capabilities.observe.formats.filter((f: string) => formats.includes(f));
         }
         return rpcSuccess(id, {
-          protocolVersion: '1.7.0',
+          protocolVersion: '1.8.0',
           profile: 'frontend',
           sessionId,
           ttlSeconds: grantedTtl,
+          rateLimit: { requests: grantedLimit, windowSeconds: RATE_WINDOW_SECONDS },
           runtimeInfo: { name: 'vue', version: vueVersion, framework: `Vue ${vueVersion} + Vite` },
           capabilities,
         });
@@ -1467,6 +1510,72 @@ function workspaceDigest(rootDir: string): string {
       }
 
 
+
+      case 'oumv/build': {
+        // §14.3 `oumv/build`: the compiler's verdict for the current tree. Output goes
+        // to a temp directory, so certification never dirties the project.
+        const timeoutMs = Math.min(Math.max(Number(params?.timeoutMs) || 120_000, 1_000), 600_000);
+        const viteBin = path.join(rootDir, 'node_modules', '.bin', 'vite');
+        const outDir = path.join(os.tmpdir(), `oumv-build-${process.pid}-${Date.now()}`);
+        const command = fs.existsSync(viteBin)
+          ? `${viteBin} build --outDir ${outDir} --emptyOutDir --logLevel error`
+          : 'npm run build --silent';
+        const started = Date.now();
+        const outcome = await new Promise<{ code: number | null; output: string; timedOut: boolean }>((settle) => {
+          let output = '';
+          let done = false;
+          const child = spawn(command, { cwd: rootDir, shell: true, env: { ...process.env, CI: '1', FORCE_COLOR: '0' } });
+          const timer = setTimeout(() => {
+            if (done) return;
+            done = true;
+            child.kill('SIGKILL');
+            settle({ code: null, output, timedOut: true });
+          }, timeoutMs);
+          child.stdout?.on('data', (chunk) => {
+            output += String(chunk);
+          });
+          child.stderr?.on('data', (chunk) => {
+            output += String(chunk);
+          });
+          child.on('error', (error) => {
+            if (done) return;
+            done = true;
+            clearTimeout(timer);
+            settle({ code: 127, output: `${output}${String(error)}`, timedOut: false });
+          });
+          child.on('close', (code) => {
+            if (done) return;
+            done = true;
+            clearTimeout(timer);
+            settle({ code, output, timedOut: false });
+          });
+        });
+        fs.rmSync(outDir, { recursive: true, force: true });
+        const diagnostics: Array<Record<string, unknown>> = [];
+        if (outcome.timedOut) {
+          diagnostics.push({ severity: 'error', source: 'build', message: `build exceeded ${timeoutMs} ms`, tool: command });
+        } else if (outcome.code !== 0) {
+          const tail = outcome.output
+            .split('\n')
+            .map((line) => line.trim())
+            .filter(Boolean)
+            .slice(-5)
+            .join(' ')
+            .slice(0, 600);
+          diagnostics.push({
+            severity: 'error',
+            source: 'build',
+            message: tail || `build exited with ${outcome.code}`,
+            tool: command,
+          });
+        }
+        return rpcSuccess(id, {
+          status: outcome.timedOut || outcome.code !== 0 ? 'failed' : 'passed',
+          command,
+          diagnostics,
+          durationMs: Date.now() - started,
+        });
+      }
 
       case 'oumv/applyEdit':
       case 'oumv/mutate': {
