@@ -23,6 +23,12 @@ import {
 } from './solid-bridge.js';
 import { createSolidOumvController } from './solid-rpc.js';
 import {
+  ANGULAR_BRIDGE_PUBLIC_PATH,
+  ANGULAR_BRIDGE_VIRTUAL_ID,
+  getAngularBridgeClientCode,
+} from './angular-bridge.js';
+import { createAngularOumvController } from './angular-rpc.js';
+import {
   VUE_BRIDGE_PUBLIC_PATH,
   VUE_BRIDGE_VIRTUAL_ID,
   getVueBridgeClientCode,
@@ -37,7 +43,7 @@ import {
 
 const SERVER_ATTACHED_SYM = Symbol.for('tokensafe.oumv.attached');
 
-export type TokensafeFrameworkMode = 'auto' | 'tokensafe-ui' | 'react' | 'vue' | 'solid';
+export type TokensafeFrameworkMode = 'auto' | 'tokensafe-ui' | 'react' | 'vue' | 'solid' | 'angular';
 
 export interface TokensafeUiPluginOptions {
   enableRpc?: boolean;
@@ -55,8 +61,14 @@ export interface TokensafeUiPluginOptions {
 export function resolveFrameworkMode(
   rootDir: string,
   requested: TokensafeFrameworkMode = 'auto'
-): 'tokensafe-ui' | 'react' | 'vue' | 'solid' {
-  if (requested === 'react' || requested === 'tokensafe-ui' || requested === 'vue' || requested === 'solid') {
+): 'tokensafe-ui' | 'react' | 'vue' | 'solid' | 'angular' {
+  if (
+    requested === 'react' ||
+    requested === 'tokensafe-ui' ||
+    requested === 'vue' ||
+    requested === 'solid' ||
+    requested === 'angular'
+  ) {
     return requested;
   }
   try {
@@ -78,6 +90,12 @@ export function resolveFrameworkMode(
       if (allDeps.vue || allDeps.nuxt) {
         return 'vue';
       }
+      // Angular is only served through a Vite dev server (Angular + Analog); an
+      // Angular CLI project has no vite.config for this plugin to attach to, but
+      // depending on @angular/core wins over the tokensafe-ui fallback.
+      if (allDeps['@angular/core']) {
+        return 'angular';
+      }
     }
   } catch {}
   return 'tokensafe-ui';
@@ -95,7 +113,7 @@ export function tokensafeUi(options: TokensafeUiPluginOptions = {}): Plugin {
   const sessionToken = options.sessionToken || crypto.randomBytes(16).toString('hex');
   const readOnly = options.readOnly === true;
   let latestLiveSnapshot = 'view: empty\nelements: []';
-  let resolvedMode: 'tokensafe-ui' | 'react' | 'vue' | 'solid' = resolveFrameworkMode(process.cwd(), options.framework);
+  let resolvedMode: 'tokensafe-ui' | 'react' | 'vue' | 'solid' | 'angular' = resolveFrameworkMode(process.cwd(), options.framework);
   let isServeCommand = true;
 
   return {
@@ -112,6 +130,7 @@ export function tokensafeUi(options: TokensafeUiPluginOptions = {}): Plugin {
       if (resolvedMode === 'react' && id === REACT_BRIDGE_PUBLIC_PATH) return REACT_BRIDGE_VIRTUAL_ID;
       if (resolvedMode === 'vue' && id === VUE_BRIDGE_PUBLIC_PATH) return VUE_BRIDGE_VIRTUAL_ID;
       if (resolvedMode === 'solid' && id === SOLID_BRIDGE_PUBLIC_PATH) return SOLID_BRIDGE_VIRTUAL_ID;
+      if (resolvedMode === 'angular' && id === ANGULAR_BRIDGE_PUBLIC_PATH) return ANGULAR_BRIDGE_VIRTUAL_ID;
       return null;
     },
 
@@ -120,6 +139,7 @@ export function tokensafeUi(options: TokensafeUiPluginOptions = {}): Plugin {
       if (resolvedMode === 'react' && id === REACT_BRIDGE_VIRTUAL_ID) return getReactBridgeClientCode();
       if (resolvedMode === 'vue' && id === VUE_BRIDGE_VIRTUAL_ID) return getVueBridgeClientCode();
       if (resolvedMode === 'solid' && id === SOLID_BRIDGE_VIRTUAL_ID) return getSolidBridgeClientCode();
+      if (resolvedMode === 'angular' && id === ANGULAR_BRIDGE_VIRTUAL_ID) return getAngularBridgeClientCode();
       return null;
     },
 
@@ -134,14 +154,19 @@ export function tokensafeUi(options: TokensafeUiPluginOptions = {}): Plugin {
             ? VUE_BRIDGE_PUBLIC_PATH
             : resolvedMode === 'solid'
               ? SOLID_BRIDGE_PUBLIC_PATH
-              : null;
+              : resolvedMode === 'angular'
+                ? ANGULAR_BRIDGE_PUBLIC_PATH
+                : null;
       if (!bridgePath || html.includes(bridgePath)) {
         return html;
       }
-      // Solid's collector installs a dev-build owner hook, so the bridge module
-      // has to evaluate before the app entry: module scripts run in document
-      // order, and head-prepend puts it ahead of the app's own <script>.
-      const injectTo = resolvedMode === 'solid' ? ('head-prepend' as const) : ('body' as const);
+      // Solid's collector installs a dev-build owner hook and Angular's bridge
+      // must exist on `window` before bootstrapApplication runs, so both load in
+      // head-prepend: module scripts run in document order, ahead of the app.
+      const injectTo =
+        resolvedMode === 'solid' || resolvedMode === 'angular'
+          ? ('head-prepend' as const)
+          : ('body' as const);
       return {
         html,
         tags: [
@@ -182,19 +207,28 @@ export function tokensafeUi(options: TokensafeUiPluginOptions = {}): Plugin {
       const rootDir = server.config?.root || process.cwd();
       resolvedMode = resolveFrameworkMode(rootDir, options.framework);
 
-      if (resolvedMode === 'react' || resolvedMode === 'vue' || resolvedMode === 'solid') {
+      if (
+        resolvedMode === 'react' ||
+        resolvedMode === 'vue' ||
+        resolvedMode === 'solid' ||
+        resolvedMode === 'angular'
+      ) {
         const controller =
           resolvedMode === 'react'
             ? createReactOumvController({ rootDir, sessionToken, server, readOnly })
             : resolvedMode === 'vue'
               ? createVueOumvController({ rootDir, sessionToken, server, readOnly })
-              : createSolidOumvController({ rootDir, sessionToken, server, readOnly });
+              : resolvedMode === 'solid'
+                ? createSolidOumvController({ rootDir, sessionToken, server, readOnly })
+                : createAngularOumvController({ rootDir, sessionToken, server, readOnly });
         const runtimeVersion =
           resolvedMode === 'react'
             ? (controller as any).reactVersion
             : resolvedMode === 'vue'
               ? (controller as any).vueVersion
-              : (controller as any).solidVersion;
+              : resolvedMode === 'solid'
+                ? (controller as any).solidVersion
+                : (controller as any).angularVersion;
 
         // §2.6 (wire 1.6.0): compile errors the dev server already observes —
         // including HMR reloads — flow on the push transports instead of only

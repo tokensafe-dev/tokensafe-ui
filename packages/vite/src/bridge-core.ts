@@ -20,8 +20,8 @@
 export type BridgeTransportKind = 'hmr' | 'next';
 
 export interface BridgeCoreOptions {
-  /** Snapshot `framework` value: `react`, `vue` or `solid`. */
-  framework: 'react' | 'vue' | 'solid';
+  /** Snapshot `framework` value: `react`, `vue`, `solid` or `angular`. */
+  framework: 'react' | 'vue' | 'solid' | 'angular';
   /** Registry global the app-facing helpers attach to (`__OUMV_REACT__`). */
   globalName: string;
   /** Idempotency flag on `window`. */

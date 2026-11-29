@@ -7,7 +7,11 @@ import { spawn } from 'node:child_process';
 import * as parser from '@babel/parser';
 // Static discovery + contracts are solid-free entry points: importing the oumv
 // index here would evaluate the native runtime for a React-only project.
-import { scanProjectStaticResources, scanSourceForComponents } from '@tokensafe-ui/oumv/static';
+import {
+  scanProjectStaticResources,
+  scanSourceForComponents,
+  type StaticDiscoveryResult,
+} from '@tokensafe-ui/oumv/static';
 import { listOUMVComponentContracts, type OumvContractRecord, type OumvStreamTrace } from '@tokensafe-ui/oumv/contracts';
 // Loaded lazily: the React controller must not evaluate the native runtime (or its
 // solid-js dependency) just to serve observe/verify.
@@ -17,6 +21,7 @@ import { applyEditBatch } from './batch-edit.js';
 import { applyPatchHunks } from './patch-hunks.js';
 import { isReadOnlyAbsentMethod } from './read-only.js';
 import { SOLID_PACKAGE_NAME } from './solid-bridge.js';
+import { scanAngularProject } from './angular-scan.js';
 
 function readSidecarContracts(rootDir: string, sourceAdapter: string): OumvContractRecord[] {
   const candidateFiles = [
@@ -84,7 +89,7 @@ export interface ReactBridgeSurfaceItem {
 }
 
 export interface ReactBridgeSnapshot {
-  framework: 'react' | 'solid';
+  framework: 'react' | 'solid' | 'angular';
   route: string;
   title: string;
   elementCount: number;
@@ -119,7 +124,7 @@ export interface ReactRpcOptions {
  */
 export interface FrontendRuntimeProfile {
   /** Snapshot/observe `framework` value. */
-  framework: 'react' | 'solid';
+  framework: 'react' | 'solid' | 'angular';
   /** Human-facing name used in notes and messages (`React`, `Solid`). */
   displayName: string;
   /** Handshake `runtimeInfo.name` and `asOumvAdapter().name`. */
@@ -138,6 +143,12 @@ export interface FrontendRuntimeProfile {
   packageName: string;
   /** Version reported when package.json does not name the framework. */
   fallbackVersion: string;
+  /**
+   * Static index provider. Defaults to the shared TSX scanner; a framework whose
+   * components are not JSX functions (Angular classes with `@Component`) supplies
+   * its own scanner that returns the same `StaticDiscoveryResult` shape.
+   */
+  staticIndex?: (rootDir: string) => StaticDiscoveryResult;
 }
 
 export const REACT_RUNTIME_PROFILE: FrontendRuntimeProfile = {
@@ -165,6 +176,26 @@ export const SOLID_RUNTIME_PROFILE: FrontendRuntimeProfile = {
   devServerNote: 'Vite Solid DevServer is online; open the app in a browser tab for live DOM telemetry.',
   packageName: SOLID_PACKAGE_NAME,
   fallbackVersion: '1.x',
+};
+
+/**
+ * Angular identity. Angular has no JSX: its components are decorated classes
+ * discovered through the dev build's `window.ng` API inside the page, and its
+ * file/class range comes from the static `@Component` scanner.
+ */
+export const ANGULAR_RUNTIME_PROFILE: FrontendRuntimeProfile = {
+  framework: 'angular',
+  displayName: 'Angular',
+  runtimeName: 'angular',
+  runtimeLabel: 'Angular + Vite',
+  sourceAdapter: 'tokensafe-ui-angular-vite',
+  wsPrefix: 'oumv:angular',
+  bridgeName: 'angular-bridge',
+  devServerNote:
+    'Vite Angular DevServer is online; open the app in a browser tab for live DOM telemetry (Angular dev builds expose window.ng).',
+  packageName: '@angular/core',
+  fallbackVersion: '20.x/21.x/22.x',
+  staticIndex: scanAngularProject,
 };
 
 const ERR_CONFLICT = -32001;
@@ -430,6 +461,9 @@ export function createReactOumvController(options: ReactRpcOptions) {
   const readOnly = options.readOnly === true;
   const profile = options.profile ?? REACT_RUNTIME_PROFILE;
   const runtimeVersion = readFrameworkVersion(rootDir, profile);
+  // Angular components are classes, not JSX functions: its profile supplies a
+  // `@Component` scanner. React and Solid keep the shared TSX scanner.
+  const scanStatic = profile.staticIndex ?? scanProjectStaticResources;
   // Wire 1.7.0 `mutate.inlineVerify`: the dispatch path exists when a DevServer WS
   // Wire 1.8.0: the capability is advertised per handshake, and only while a page
   // is actually attached — a bridge that exists but has no page cannot answer the
@@ -1096,7 +1130,7 @@ function workspaceDigest(rootDir: string): string {
         }
 
         const snap = latestSnapshot;
-        const staticRes = scanProjectStaticResources(rootDir);
+        const staticRes = scanStatic(rootDir);
         const contracts = getMergedContracts();
 
         if (level === 'L0') {
@@ -1643,7 +1677,7 @@ function workspaceDigest(rootDir: string): string {
         const query = String(params?.query || 'causality');
         const target = String(params?.target || params?.componentId || '').trim();
         const importersOf = buildImportDependencyMap(rootDir);
-        const staticRes = scanProjectStaticResources(rootDir);
+        const staticRes = scanStatic(rootDir);
         const contracts = getMergedContracts();
 
         if (query === 'impact') {
@@ -1944,7 +1978,7 @@ function workspaceDigest(rootDir: string): string {
         const inScope = (file: string) => !scope || file.replace(/\\/g, '/').startsWith(scope);
         const limit = Math.max(1, Math.min(Number(params?.limit) || 50, 200));
 
-        const staticRes = scanProjectStaticResources(rootDir);
+        const staticRes = scanStatic(rootDir);
         type Candidate = {
           resourceId: string;
           name: string;

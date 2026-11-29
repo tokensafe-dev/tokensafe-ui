@@ -201,7 +201,14 @@ export async function runCli(argv = process.argv): Promise<void> {
       const port = flags['port'] ? Number(flags['port']) : undefined;
       const host = flags['host'] === 'true' ? true : flags['host'];
       const open = flags['open'] === 'true';
-      const framework = flags['framework'] === 'vue' ? 'vue' : flags['framework'] === 'react' ? 'react' : undefined;
+      const requestedFramework = String(flags['framework'] || '').toLowerCase();
+      const framework =
+        requestedFramework === 'vue' ||
+        requestedFramework === 'react' ||
+        requestedFramework === 'solid' ||
+        requestedFramework === 'angular'
+          ? (requestedFramework as 'react' | 'vue' | 'solid' | 'angular')
+          : undefined;
       // The read-only profile is a process-start decision. `tokensafe dev` passes
       // it as the env switch so older engines stay compatible.
       const readOnly =

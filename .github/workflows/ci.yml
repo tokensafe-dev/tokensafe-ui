@@ -41,9 +41,9 @@ jobs:
   certification:
     name: Browser certificates are reproducible
     runs-on: ubuntu-latest
-    # Six browser runs (read-write + §8.5 read-only per framework) plus the OUMV
+    # Eight browser runs (read-write + §8.5 read-only per framework) plus the OUMV
     # runner build; a wedged step must fail on a budget.
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -68,12 +68,12 @@ jobs:
       - name: Install dependencies
         run: pnpm install --no-frozen-lockfile
 
-      # The three cert apps are standalone npm projects (they are what a user's
+      # The four cert apps are standalone npm projects (they are what a user's
       # app looks like), so their own dependency trees come from their committed
       # package-lock.json instead of the pnpm workspace.
       - name: Install certification app dependencies
         run: |
-          for dir in certification/app certification/app-vue certification/app-solid; do
+          for dir in certification/app certification/app-vue certification/app-solid certification/app-angular; do
             (cd "$dir" && npm ci --no-audit --no-fund)
           done
 
@@ -91,14 +91,15 @@ jobs:
       - name: Ensure headless Chrome is available
         run: node -e "const {chromium}=require('playwright-core'); chromium.launch({channel:'chrome',headless:true}).then(b=>b.close()).then(()=>console.log('chrome ok'))"
 
-      - name: Certify React, Vue and Solid in a real browser (read-write)
+      - name: Certify React, Vue, Solid and Angular in a real browser (read-write)
         run: |
           mkdir -p cert-fresh
-          for framework in react vue solid; do
+          for framework in react vue solid angular; do
             case "$framework" in
               react) root=certification/app ;;
               vue) root=certification/app-vue ;;
               solid) root=certification/app-solid ;;
+              angular) root=certification/app-angular ;;
             esac
             node "packages/vite/scripts/certify-$framework-browser.mjs" \
               --root "$root" \
@@ -111,11 +112,12 @@ jobs:
         env:
           OUMV_CERT_READ_ONLY: '1'
         run: |
-          for framework in react vue solid; do
+          for framework in react vue solid angular; do
             case "$framework" in
               react) root=certification/app ;;
               vue) root=certification/app-vue ;;
               solid) root=certification/app-solid ;;
+              angular) root=certification/app-angular ;;
             esac
             node "packages/vite/scripts/certify-$framework-browser.mjs" \
               --root "$root" \

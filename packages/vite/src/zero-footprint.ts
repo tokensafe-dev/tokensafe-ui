@@ -77,7 +77,7 @@ export async function startZeroFootprintViteServer(
       addr && typeof addr === 'object' && addr.port
         ? addr.port
         : server.config?.server?.port || 5173;
-    console.log(`\n⚡ TokenSafe OUMV Zero-Footprint Vite+${options.framework === 'solid' ? 'Solid' : options.framework === 'vue' ? 'Vue' : 'React'} DevServer running`);
+    console.log(`\n⚡ TokenSafe OUMV Zero-Footprint Vite+${options.framework === 'solid' ? 'Solid' : options.framework === 'vue' ? 'Vue' : options.framework === 'angular' ? 'Angular' : 'React'} DevServer running`);
     console.log(`  App URL:        http://localhost:${port}/`);
     console.log(`  OUMV RPC:       http://localhost:${port}/__oumv/rpc`);
     console.log(`  Repo footprint: 0 files modified (runtime stored in ${getGlobalRuntimeDescriptorPath(rootDir)})\n`);

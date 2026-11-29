@@ -1,0 +1,26 @@
+{
+  "name": "oumv-angular-certification-app",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "description": "Minimal Angular app used to certify the Vite/Analog adapter in a real browser (registers a probe store, issues one fetch so L4 has a trace).",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "install:deps": "npm install"
+  },
+  "dependencies": {
+    "@angular/common": "22.3.0",
+    "@angular/compiler": "22.3.0",
+    "@angular/core": "22.3.0",
+    "@angular/platform-browser": "22.3.0",
+    "rxjs": "^7.8.2"
+  },
+  "devDependencies": {
+    "@analogjs/vite-plugin-angular": "3.0.0",
+    "@angular/build": "22.3.0",
+    "@angular/compiler-cli": "22.3.0",
+    "typescript": "6.0.3",
+    "vite": "^6.4.1"
+  }
+}
