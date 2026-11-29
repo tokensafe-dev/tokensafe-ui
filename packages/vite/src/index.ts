@@ -1,4 +1,4 @@
-export const VITE_PLUGIN_VERSION = '0.4.1';
+export const VITE_PLUGIN_VERSION = '0.4.2';
 export * from './transformer.js';
 export * from './plugin.js';
 export * from './bridge-core.js';

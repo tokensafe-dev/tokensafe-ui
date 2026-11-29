@@ -221,6 +221,13 @@ export async function runCli(argv = process.argv): Promise<void> {
         open,
         framework,
         readOnly,
+      }).catch((error: unknown) => {
+        // Startup failures are user errors far more often than bugs: print the
+        // message (not a stack) and exit non-zero.
+        console.error(
+          `\n✗ tokensafe dev could not start: ${error instanceof Error ? error.message : String(error)}\n`
+        );
+        process.exit(1);
       });
       await new Promise<void>((resolve) => {
         const shutdown = async () => {

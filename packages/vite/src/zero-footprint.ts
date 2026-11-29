@@ -33,7 +33,15 @@ export async function resolveProjectVite(rootDir: string): Promise<typeof import
       return await import(pathToFileURL(viteEntry).href);
     }
   } catch {}
-  return await import('vite');
+  try {
+    return await import('vite');
+  } catch {
+    // A global install has no Vite of its own, and a non-frontend directory has
+    // none to borrow: say that instead of leaking ERR_MODULE_NOT_FOUND.
+    throw new Error(
+      `vite is not installed in ${absRoot} — \`tokensafe dev\` runs the app's own Vite dev server, so install the app's dependencies first (npm install) or point it at a Vite project.`
+    );
+  }
 }
 
 export async function startZeroFootprintViteServer(
