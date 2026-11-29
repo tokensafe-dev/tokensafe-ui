@@ -70,8 +70,9 @@ await capture('oumv/verify', 'browser-only verification, no tab', {
 });
 
 // Wire 1.6.0 (spec §3/§4.4/§14): the frontend controller implements
-// previewEdit and cancel, and honestly answers -32601 for the optional
-// extensions it does not serve (index/query/build) — exactly the §14 contract.
+// previewEdit, cancel, index and build; `oumv/query` is the one optional
+// extension a browser runtime does not serve and answers -32601 for — exactly
+// the §14 contract.
 await capture('oumv/previewEdit', 'dry-run patch under OCC', {
   path: 'src/store.ts',
   mode: 'patch',

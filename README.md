@@ -2,9 +2,9 @@
 
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](https://github.com/tokensafe-dev/tokensafe-ui/blob/main/LICENSE)
 [![npm version](https://img.shields.io/npm/v/tokensafe-ui.svg)](https://www.npmjs.com/package/tokensafe-ui)
-[![Protocol: OUMV](https://img.shields.io/badge/protocol-OUMV%20v1.4--canonical-brightgreen.svg)](https://github.com/tokensafe-dev/oumv)
+[![Protocol: OUMV](https://img.shields.io/badge/protocol-OUMV%20v1.17--canonical-brightgreen.svg)](https://github.com/tokensafe-dev/oumv)
 
-> **OUMV Frontend Profile adapters for the stack you already use** — React 18/19 and Vue 3 through the same zero-footprint Vite bridge, both certified Level 3 in a real browser (50/50 conformance cases each, read-only 27/27). A native SolidJS reactive runtime ships in the same package as a legacy reference implementation; it is not the recommended path. Protocol: OUMV — the Universal Agent-Runtime Protocol, Frontend Profile (Observe · Understand · Mutate · Verify).**
+> **OUMV Frontend Profile adapters for the stack you already use** — React 18/19, Vue 3, Solid and Angular 20/21/22 through the same zero-footprint Vite bridge, each certified Level 3 in a real browser (50/50 conformance cases, read-only 27/27). Protocol: OUMV — the Universal Agent-Runtime Protocol, Frontend Profile (Observe · Understand · Mutate · Verify).**
 
 Part of the **[TokenSafe](https://github.com/tokensafe-dev)** autonomous agent developer ecosystem.
 
@@ -231,9 +231,9 @@ batch(() => {
 
 ---
 
-## Frontend Adapters: React & Vue Retrofit
+## Frontend Adapters: React, Vue, Solid & Angular Retrofit
 
-`tokensafe-ui` is the **OUMV Frontend Profile accumulator**: adapters for React and Vue plus the Vite bridge, with zero-rewrite retrofit adapters for existing React and Vue applications:
+`tokensafe-ui` is the **OUMV Frontend Profile accumulator**: adapters for React, Vue, Solid and Angular plus the Vite bridge, with zero-rewrite retrofit adapters for existing applications:
 
 ### 1. React Adapter (`tokensafe-ui/react`)
 Connects React components, hooks, and stores to OUMV:
@@ -252,7 +252,7 @@ stores give `oumv/verify` real actions and state diffs. Certified Level 3 in a r
 browser: `certification/vue-vite-browser.json` — 50/50 cases, fixtures v19.
 
 ### 3. Vite Dev-Server Bridge (`tokensafe-ui/vite`)
-Automatically mounts `/__oumv/rpc` and generates session token descriptors (`.tokensafe/runtime.json`, mode `0600`) in dev mode.
+Automatically mounts `/__oumv/rpc` and generates session token descriptors (`.tokensafe/runtime.json`, mode `0600`) in dev mode. The same plugin line serves Solid (`framework: 'solid'`, dev-build owner tree) and Angular (`framework: 'angular'`, dev-build `window.ng` discovery plus a static `@Component` scanner for file/class ranges; Vite/Analog dev server only — Angular CLI `ng serve` is out of scope).
 
 ---
 
@@ -267,7 +267,10 @@ runs `oumv-certify --url` against the dev server. `oumv/verify` dispatches real 
 events, and L4 traces are the ones the bridge actually recorded.
 
 The Vue run is the same shape: `certification/vue-vite-browser.json` — **50/50, Level 3**,
-from `packages/vite/scripts/certify-vue-browser.mjs` over `certification/app-vue`.
+from `packages/vite/scripts/certify-vue-browser.mjs` over `certification/app-vue`. Solid and
+Angular add `certification/solid-vite-browser.json` and `angular-vite-browser.json` (both
+**50/50**, Angular through `@analogjs/vite-plugin-angular` and `window.ng` discovery), each
+with a 27/27 read-only counterpart.
 
 The offline stdio run (`certification/react-vite.json`) attains Level 1 for a reason worth
 stating: `oumv/verify` answers `-32008` without a browser tab and L4/causality have no
@@ -350,6 +353,8 @@ In a real-world validation run on `OrderCheckout.tsx` (featuring Zod validation,
   - [x] AUI-Bench autonomous agent benchmark suite.
   - [x] React adapter for the OUMV protocol (Level 3, certified in a real browser).
   - [x] Vue adapter: Vite bridge, wire 1.8.0 (patch mode, source windows) and Level 3 certification.
+  - [x] Solid adapter: owner-tree discovery and Level 3 certification.
+  - [x] Angular adapter: `window.ng` discovery, `@Component` static index and Level 3 certification (Vite/Analog).
   - [x] Isomorphic SSR hydration runtime (`renderToString` + `hydrate`).
   - [x] Two-way form binding helpers (`bind`).
   - [x] Scaffolding CLI (`create-tokensafe-ui`).
