@@ -174,3 +174,8 @@ jobs:
           node vendor/oumv/scripts/check_adapter_capabilities.mjs
           --reports cert-fresh
           --reports certification
+
+      # Profile completeness: the frontend manifests must claim (or waive with a
+      # written reason) every capability a frontend profile can serve.
+      - name: Check profile completeness
+        run: node vendor/oumv/scripts/check_profile_completeness.mjs
