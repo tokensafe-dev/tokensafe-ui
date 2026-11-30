@@ -99,6 +99,9 @@ describe('@tokensafe-ui/vite React Adapter — OUMV fixture certification', () =
     fs.writeFileSync(path.join(tmpDir, 'src', 'SymbolTarget.tsx'), SYMBOL_BEFORE, 'utf-8');
     fs.writeFileSync(path.join(tmpDir, 'src', 'DeleteTarget.tsx'), DELETE_SOURCE, 'utf-8');
     fs.writeFileSync(path.join(tmpDir, 'src', 'RenameSource.tsx'), RENAME_SOURCE, 'utf-8');
+    // §12: the fixture suite's path-jail case needs a symlink that resolves out.
+    fs.writeFileSync(path.join(tmpDir, '..', 'oumv_conformance_outside.txt'), 'SECRET\n', 'utf-8');
+    fs.symlinkSync('../oumv_conformance_outside.txt', path.join(tmpDir, '__oumv_conformance_symlink.txt'));
   });
 
   afterEach(() => {
@@ -107,6 +110,7 @@ describe('@tokensafe-ui/vite React Adapter — OUMV fixture certification', () =
 
   function markers() {
     return {
+      ...require(CONFORMANCE_CJS).defaultMarkers(),
       fixtureFile: 'src/Counter.tsx',
       missingFile: 'src/Missing.tsx',
       editTarget: 'src/EditTarget.tsx',
