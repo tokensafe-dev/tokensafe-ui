@@ -1,4 +1,5 @@
 import type { ViteDevServer } from 'vite';
+import { serverWsChannel, type BridgeChannel } from './channel.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -108,6 +109,12 @@ export interface ReactRpcOptions {
   rootDir: string;
   sessionToken?: string;
   server?: ViteDevServer;
+  /**
+   * Transport override: a host without a Vite server (the Angular CLI builder)
+   * supplies its own channel. When absent and a server is present, the server's
+   * ws hub is used exactly as before.
+   */
+  channel?: BridgeChannel;
   /** §8.5: register only the read methods; mutating methods answer -32601. */
   readOnly?: boolean;
   /**
@@ -458,6 +465,8 @@ export function createReactOumvController(options: ReactRpcOptions) {
   // `../../..` into `path`/`backupPath`: the jail realpaths the file, not the root.
   const rootDir = getCanonicalWorkspaceRoot(options.rootDir);
   const { server } = options;
+  const channel: BridgeChannel | undefined =
+    options.channel ?? (server ? serverWsChannel(server) : undefined);
   const readOnly = options.readOnly === true;
   const profile = options.profile ?? REACT_RUNTIME_PROFILE;
   const runtimeVersion = readFrameworkVersion(rootDir, profile);
@@ -469,7 +478,7 @@ export function createReactOumvController(options: ReactRpcOptions) {
   // is actually attached — a bridge that exists but has no page cannot answer the
   // probe, so advertising then would be a false claim. The conformance browser run
   // binds its tab before the handshake, which is what makes the case provable.
-  const canInlineVerify = !readOnly && Boolean(server);
+  const canInlineVerify = !readOnly && Boolean(channel);
   const advertisesInlineVerify = () => {
     try {
       return canInlineVerify && isBrowserConnected();
@@ -575,22 +584,22 @@ export function createReactOumvController(options: ReactRpcOptions) {
         .map((event) => ({ seq: event.seq, type: 'diagnostic' as const, data: event.diagnostic })),
     ].sort((a, b) => a.seq - b.seq);
 
-  if (server) {
-    server.ws.on(`${profile.wsPrefix}-snapshot`, (data: ReactBridgeSnapshot) => {
+  if (channel) {
+    channel.on(`${profile.wsPrefix}-snapshot`, (data: ReactBridgeSnapshot) => {
       if (data && typeof data === 'object') {
         latestSnapshot = data;
         lastClientSeenAt = Date.now();
       }
     });
 
-    server.ws.on(`${profile.wsPrefix}-trace`, (data: Record<string, any>) => {
+    channel.on(`${profile.wsPrefix}-trace`, (data: Record<string, any>) => {
       if (data && typeof data === 'object') {
         lastClientSeenAt = Date.now();
         recordTrace(data);
       }
     });
 
-    server.ws.on(`${profile.wsPrefix}-observe-res`, (data: any) => {
+    channel.on(`${profile.wsPrefix}-observe-res`, (data: any) => {
       const pending = data?.requestId ? pendingObserve.get(data.requestId) : null;
       if (pending) {
         clearTimeout(pending.timer);
@@ -603,7 +612,7 @@ export function createReactOumvController(options: ReactRpcOptions) {
       }
     });
 
-    server.ws.on(`${profile.wsPrefix}-verify-res`, (data: any) => {
+    channel.on(`${profile.wsPrefix}-verify-res`, (data: any) => {
       const pending = data?.requestId ? pendingVerify.get(data.requestId) : null;
       if (pending) {
         clearTimeout(pending.timer);
@@ -618,7 +627,7 @@ export function createReactOumvController(options: ReactRpcOptions) {
     Boolean(latestSnapshot) || (lastClientSeenAt > 0 && Date.now() - lastClientSeenAt < 60_000);
 
   const requestFreshBrowserObserve = async (timeoutMs = 800): Promise<void> => {
-    if (!server || !isBrowserConnected()) return;
+    if (!channel || !isBrowserConnected()) return;
     const requestId = crypto.randomUUID();
     await new Promise<void>((resolve) => {
       const timer = setTimeout(() => {
@@ -630,7 +639,7 @@ export function createReactOumvController(options: ReactRpcOptions) {
         reject: () => resolve(),
         timer,
       });
-      server.ws.send(`${profile.wsPrefix}-observe`, { requestId });
+      channel.send(`${profile.wsPrefix}-observe`, { requestId });
     });
   };
 
@@ -640,7 +649,7 @@ export function createReactOumvController(options: ReactRpcOptions) {
     payload?: unknown,
     timeoutMs = 4000
   ): Promise<any> => {
-    if (!server || !isBrowserConnected()) {
+    if (!channel || !isBrowserConnected()) {
       return {
         status: 'failed',
         errorCode: ERR_RUNTIME_UNAVAILABLE,
@@ -663,7 +672,7 @@ export function createReactOumvController(options: ReactRpcOptions) {
           resolve({ status: 'failed', errorCode: ERR_INTERNAL, error: err.message }),
         timer,
       });
-      server.ws.send(`${profile.wsPrefix}-verify`, { requestId, target, action, payload });
+      channel.send(`${profile.wsPrefix}-verify`, { requestId, target, action, payload });
     });
   };
 

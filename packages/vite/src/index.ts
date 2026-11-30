@@ -2,6 +2,7 @@ export const VITE_PLUGIN_VERSION = '0.4.2';
 export * from './transformer.js';
 export * from './plugin.js';
 export * from './bridge-core.js';
+export * from './channel.js';
 export * from './react-bridge.js';
 export * from './next-bridge.js';
 export * from './react-rpc.js';
