@@ -4,7 +4,7 @@
 [![npm version](https://img.shields.io/npm/v/tokensafe-ui.svg)](https://www.npmjs.com/package/tokensafe-ui)
 [![Protocol: OUMV](https://img.shields.io/badge/protocol-OUMV%20v1.17--canonical-brightgreen.svg)](https://github.com/tokensafe-dev/oumv)
 
-> **OUMV Frontend Profile adapters for the stack you already use** — React 18/19, Vue 3, Solid and Angular 20/21/22 through the same zero-footprint Vite bridge, each certified Level 3 in a real browser (50/50 conformance cases, read-only 27/27). Protocol: OUMV — the Universal Agent-Runtime Protocol, Frontend Profile (Observe · Understand · Mutate · Verify).**
+> **OUMV Frontend Profile adapters for the stack you already use** — React 18/19, Vue 3, Solid and Angular 20/21/22 through the same zero-footprint Vite bridge, each certified Level 3 in a real browser (65/65 conformance cases, read-only 38/38). Protocol: OUMV — the Universal Agent-Runtime Protocol, Frontend Profile (Observe · Understand · Mutate · Verify).**
 
 Part of the **[TokenSafe](https://github.com/tokensafe-dev)** autonomous agent developer ecosystem.
 
@@ -249,7 +249,7 @@ Registers Vue 3 components and Pinia stores for the in-process adapter, and the 
 (`framework: 'vue'` or auto-detected). The Vue bridge reads the app instance Vue's dev
 build leaves on the mount element, so components need no instrumentation; registered
 stores give `oumv/verify` real actions and state diffs. Certified Level 3 in a real
-browser: `certification/vue-vite-browser.json` — 50/50 cases, fixtures v20.
+browser: `certification/vue-vite-browser.json` — 65/65 cases, fixtures v21.
 
 ### 3. Vite Dev-Server Bridge (`tokensafe-ui/vite`)
 Automatically mounts `/__oumv/rpc` and generates session token descriptors (`.tokensafe/runtime.json`, mode `0600`) in dev mode. The same plugin line serves Solid (`framework: 'solid'`, dev-build owner tree) and Angular (`framework: 'angular'`, dev-build `window.ng` discovery plus a static `@Component` scanner for file/class ranges; Vite/Analog dev server only — Angular CLI `ng serve` is out of scope).
@@ -260,17 +260,17 @@ Automatically mounts `/__oumv/rpc` and generates session token descriptors (`.to
 
 ### 1. Conformance: Level 3 in a real browser
 
-`certification/react-vite-browser.json` — **50/50 cases (fixtures v20), Level 3**, produced by
+`certification/react-vite-browser.json` — **65/65 cases (fixtures v21), Level 3**, produced by
 `packages/vite/scripts/certify-react-browser.mjs`: it starts the committed
 `certification/app` through Vite, opens it in headless Chrome, waits for the bridge and
 runs `oumv-certify --url` against the dev server. `oumv/verify` dispatches real synthetic
 events, and L4 traces are the ones the bridge actually recorded.
 
-The Vue run is the same shape: `certification/vue-vite-browser.json` — **50/50, Level 3**,
+The Vue run is the same shape: `certification/vue-vite-browser.json` — **65/65, Level 3**,
 from `packages/vite/scripts/certify-vue-browser.mjs` over `certification/app-vue`. Solid and
 Angular add `certification/solid-vite-browser.json` and `angular-vite-browser.json` (both
-**50/50**, Angular through `@analogjs/vite-plugin-angular` and `window.ng` discovery), each
-with a 27/27 read-only counterpart.
+**65/65**, Angular through `@analogjs/vite-plugin-angular` and `window.ng` discovery), each
+with a 38/38 read-only counterpart.
 
 The offline stdio run (`certification/react-vite.json`) attains Level 1 for a reason worth
 stating: `oumv/verify` answers `-32008` without a browser tab and L4/causality have no

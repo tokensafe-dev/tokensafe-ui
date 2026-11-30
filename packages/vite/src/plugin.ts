@@ -28,6 +28,9 @@ import {
   getAngularBridgeClientCode,
 } from './angular-bridge.js';
 import { createAngularOumvController } from './angular-rpc.js';
+
+// §2.2 body ceiling: a larger body is refused with HTTP 413 before parsing.
+const MAX_BODY_BYTES = 8 * 1024 * 1024;
 import {
   VUE_BRIDGE_PUBLIC_PATH,
   VUE_BRIDGE_VIRTUAL_ID,
@@ -288,23 +291,61 @@ export function tokensafeUi(options: TokensafeUiPluginOptions = {}): Plugin {
             return;
           }
 
+          const contentType = String(req.headers['content-type'] ?? '').split(';')[0].trim().toLowerCase();
+          if (contentType !== 'application/json') {
+            res.statusCode = 415;
+            res.setHeader('Content-Type', 'application/json');
+            res.end(
+              JSON.stringify({
+                jsonrpc: '2.0',
+                id: null,
+                error: { code: -32600, message: 'INVALID_REQUEST: application/json required' },
+              })
+            );
+            return;
+          }
+
           let body = '';
+          let tooLarge = false;
           req.on('data', (chunk: any) => {
+            if (tooLarge) return;
             body += chunk;
+            // §2.2: maxBodyBytes is a transport failure, checked before parsing.
+            if (Buffer.byteLength(body, 'utf-8') > MAX_BODY_BYTES) {
+              tooLarge = true;
+              body = '';
+            }
           });
 
           req.on('end', async () => {
+            if (tooLarge) {
+              res.statusCode = 413;
+              res.end();
+              return;
+            }
             res.setHeader('Content-Type', 'application/json');
             let payload: any;
             try {
               payload = JSON.parse(body || '{}');
             } catch (err: any) {
-              res.statusCode = 400;
+              // A parse error is a JSON-RPC error: HTTP stays 200 (§2.2).
+              res.statusCode = 200;
               res.end(
                 JSON.stringify({
                   jsonrpc: '2.0',
                   id: null,
                   error: { code: -32700, message: `Parse error: ${err.message}` },
+                })
+              );
+              return;
+            }
+            if (Array.isArray(payload) && payload.length === 0) {
+              res.statusCode = 200;
+              res.end(
+                JSON.stringify({
+                  jsonrpc: '2.0',
+                  id: null,
+                  error: { code: -32600, message: 'INVALID_REQUEST: empty batch' },
                 })
               );
               return;

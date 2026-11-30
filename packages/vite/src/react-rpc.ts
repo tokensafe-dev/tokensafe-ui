@@ -953,6 +953,11 @@ function workspaceDigest(rootDir: string): string {
   const dispatchRpc = async (payload: any): Promise<{ statusCode: number; body: any }> => {
     const { id, method, params = {} } = payload || {};
 
+    // §2.2/§2.1: a body without a method is an invalid request, not an unknown method.
+    if (!method || typeof method !== 'string') {
+      return rpcError(id, -32600, 'INVALID_REQUEST: method is required');
+    }
+
     // §8.5 (read-only deployment): the mutating methods are absent from the
     // registry, so the answer is -32601 before any sessionId validation — a
     // stale token must not turn absence into -32011 (or -32007).
@@ -2062,9 +2067,13 @@ function workspaceDigest(rootDir: string): string {
         const timeoutMs = Math.min(Math.max(Number(params?.timeoutMs) || 120_000, 1_000), 600_000);
         const viteBin = path.join(rootDir, 'node_modules', '.bin', 'vite');
         const outDir = path.join(os.tmpdir(), `oumv-build-${process.pid}-${Date.now()}`);
-        const command = fs.existsSync(viteBin)
-          ? `${viteBin} build --outDir ${outDir} --emptyOutDir --logLevel error`
-          : 'npm run build --silent';
+        // §14.3: a client-supplied command wins; without one, run the project build.
+        const requested = typeof params?.command === 'string' ? params.command.trim() : '';
+        const command = requested
+          ? requested
+          : fs.existsSync(viteBin)
+            ? `${viteBin} build --outDir ${outDir} --emptyOutDir --logLevel error`
+            : 'npm run build --silent';
         const started = Date.now();
         const outcome = await new Promise<{ code: number | null; output: string; timedOut: boolean }>((settle) => {
           let output = '';
@@ -2486,8 +2495,15 @@ function workspaceDigest(rootDir: string): string {
         }
         const isNotification = item.id === undefined;
         const out = await handleRpcPayload(item);
-        if (isNotification && !out.body?.error) continue;
+        // §2.2: a notification never gets an entry, even when the method errors.
+        if (isNotification) continue;
         responses.push(out.body);
+      }
+      if (responses.length === 0) {
+        return {
+          statusCode: 200,
+          body: { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'INVALID_REQUEST: empty batch' } },
+        };
       }
       return { statusCode: 200, body: responses };
     }

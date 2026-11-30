@@ -29,7 +29,10 @@ function callMiddleware(
     const listeners = new Map<string, (chunk?: any) => void>();
     const req: any = {
       method: 'POST',
-      headers: token ? { 'x-oumv-session-token': token } : {},
+      headers: {
+        'content-type': 'application/json',
+        ...(token ? { 'x-oumv-session-token': token } : {}),
+      },
       on: (event: string, cb: (chunk?: any) => void) => {
         listeners.set(event, cb);
       },

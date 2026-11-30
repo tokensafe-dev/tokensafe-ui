@@ -30,6 +30,12 @@ const root = fs.existsSync(arg('--root', '')) ? fs.realpathSync(path.resolve(arg
 const reportPath = path.resolve(arg('--report', 'certification/vue-vite-browser.json'));
 const certifyPath = path.resolve(arg('--certify', '../agent-oumv/packages/conformance/dist/cli/certify.js'));
 const fixturesPath = path.resolve(arg('--fixtures', '../agent-oumv/fixtures/conformance-cases.json'));
+const oumvRepo = path.resolve(path.dirname(path.dirname(fixturesPath)));
+const seedScript = path.join(oumvRepo, 'scripts', 'seed-descriptor.mjs');
+// §9.2: the certificate reads the registry this run writes; keep it out of the
+// developer's real ~/.tokensafe and seed the sibling profile the writer must keep.
+process.env.TOKENSAFE_HOME =
+  process.env.TOKENSAFE_CERT_HOME || fs.mkdtempSync(path.join(os.tmpdir(), 'oumv-fe-descriptor-'));
 const browserChannel = arg('--channel', 'chrome');
 if (!root) {
   console.error('--root <app> is required');
@@ -41,6 +47,26 @@ const run = (command, args, options = {}) =>
     const child = spawn(command, args, { stdio: 'inherit', ...options });
     child.on('exit', (code) => resolve(code ?? 1));
   });
+
+// Seed a backend entry before Vite starts: the discovery case proves the frontend
+// writer preserved it (read-modify-write, atomic rename).
+if (fs.existsSync(seedScript)) {
+  const seedCode = await run(process.execPath, [
+    seedScript,
+    '--workspace',
+    root,
+    '--profile',
+    'backend',
+    '--name',
+    'conformance-backend',
+    '--home',
+    process.env.TOKENSAFE_HOME,
+  ]);
+  if (seedCode !== 0) {
+    console.error('failed to seed the discovery registry');
+    process.exit(2);
+  }
+}
 
 const server = await createServer({
   root,
@@ -155,6 +181,10 @@ function probe() {
     '--min-level',
     '3',
     '--browser',
+    '--discovery-workspace',
+    root,
+    '--discovery-home',
+    process.env.TOKENSAFE_HOME,
     '--timeout',
     process.env.OUMV_CERT_TIMEOUT || '30000',
   ]);
