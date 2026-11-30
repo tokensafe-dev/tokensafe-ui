@@ -19,7 +19,7 @@
           }
         },
         "serve": {
-          "builder": "@tokensafe-ui/angular-builder:dev-server",
+          "builder": "tokensafe-ui:dev-server",
           "options": {
             "buildTarget": "app:build",
             "port": 4300

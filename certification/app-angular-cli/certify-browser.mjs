@@ -3,7 +3,8 @@
  * Certifies the Angular CLI adapter in a real browser.
  *
  * Same app and the same fixture markers as the Vite/Angular certificate, but the
- * dev server is `ng serve` through `@tokensafe-ui/angular-builder:dev-server`:
+ * dev server is `ng serve` through `tokensafe-ui:dev-server` (the builder
+ * registered by `tokensafe-ui/builders.json`):
  * the mount is the builder's index.html transformer plus its HTTP middleware,
  * and the RPC controller is hosted on the SSE channel rather than on Vite's HMR
  * socket. A real headless Chrome tab answers the dispatched commands, which is
@@ -212,7 +213,7 @@ try {
       ...(report.environment || {}),
       transport: 'http',
       browser: `${browserChannel} (headless)`,
-      devServer: 'ng serve via @tokensafe-ui/angular-builder:dev-server',
+      devServer: 'ng serve via tokensafe-ui:dev-server',
       note: 'real browser tab connected to the ng serve builder: the bridge is injected by the index.html transformer, commands arrive over SSE and L4 traces come from the bridge',
     };
     fs.writeFileSync(reportPath, JSON.stringify(report, null, 2) + '\n');

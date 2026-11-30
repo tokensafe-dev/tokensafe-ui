@@ -3,7 +3,7 @@ import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { createBridgeMiddleware, injectBridgeScript, devServerBuilder, BRIDGE_SCRIPT_PATH } from '../src/index.js';
+import { createBridgeMiddleware, injectBridgeScript, devServerBuilder, BRIDGE_SCRIPT_PATH } from '../src/angular-builder/index.js';
 
 /** Minimal IncomingMessage: an EventEmitter that can emit body chunks. */
 function fakeRequest(method: string, url: string, body?: unknown): any {

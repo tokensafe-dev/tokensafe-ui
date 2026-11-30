@@ -15,6 +15,8 @@ export default defineConfig({
     'src/vite.ts',
     'src/next.ts',
     'src/mcp.ts',
+    'src/angular-builder.ts',
+    'src/angular-builder-register.ts',
     'src/cli.ts',
   ],
   format: ['cjs', 'esm'],
@@ -35,6 +37,9 @@ export default defineConfig({
     '@tokensafe-ui/vite',
   ],
   external: [
+    // Optional Angular peers: the builder is one subpath, React/Vue users install neither.
+    '@angular-devkit/architect',
+    '@angular/build',
     'zod',
     '@babel/parser',
     '@babel/traverse',
@@ -51,6 +56,8 @@ export default defineConfig({
       'zod',
       'vite',
       '@modelcontextprotocol/sdk',
+      '@angular-devkit/architect',
+      '@angular/build',
     ];
   },
 });

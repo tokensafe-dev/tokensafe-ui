@@ -16,7 +16,31 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
-import type { IncomingMessage, ServerResponse } from 'node:http';
+/**
+ * Structural minimum the middleware needs from Node's request/response.
+ *
+ * The DTS rollup cannot resolve named exports of the ambient `node:http`
+ * module (it emits `undefined` placeholders), and the adapter never touches the
+ * rest of the Node types. Real `IncomingMessage`/`ServerResponse` satisfy these
+ * interfaces structurally, so Angular's dev-server hook stays typed.
+ */
+export interface TokenSafeRequest {
+  method?: string;
+  url?: string;
+  headers: Record<string, string | string[] | undefined>;
+  on(event: string, listener: (...args: any[]) => void): unknown;
+  pause(): void;
+  destroy(): void;
+}
+
+export interface TokenSafeResponse {
+  writeHead(status: number, headers?: Record<string, string>): unknown;
+  /** SSE frames on the bridge stream. */
+  write(chunk: string): unknown;
+  end(body?: string): void;
+  /** The stream closes when the page navigates away. */
+  on(event: string, listener: (...args: any[]) => void): unknown;
+}
 import { BridgeBroker } from '@tokensafe-ui/core';
 import { getAngularBridgeClientCode, createAngularOumvController } from '@tokensafe-ui/vite';
 import type { BridgeChannel } from '@tokensafe-ui/vite';
@@ -70,13 +94,13 @@ export interface BridgeMiddlewareOptions {
 }
 
 export interface BridgeMiddleware {
-  (req: IncomingMessage, res: ServerResponse, next: (err?: unknown) => void): void;
+  (req: TokenSafeRequest, res: TokenSafeResponse, next: (err?: unknown) => void): void;
   broker: BridgeBroker;
   channel: BridgeChannel;
   controller: { handleRpcPayload: (payload: unknown) => Promise<unknown> };
 }
 
-function readBody(req: IncomingMessage, limitBytes = 4 * 1024 * 1024): Promise<string> {
+function readBody(req: TokenSafeRequest, limitBytes = 4 * 1024 * 1024): Promise<string> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
     let size = 0;
@@ -96,7 +120,7 @@ function readBody(req: IncomingMessage, limitBytes = 4 * 1024 * 1024): Promise<s
   });
 }
 
-function sendJson(res: ServerResponse, status: number, body: unknown): void {
+function sendJson(res: TokenSafeResponse, status: number, body: unknown): void {
   const text = JSON.stringify(body);
   res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' });
   res.end(text);
@@ -118,7 +142,7 @@ export function createBridgeMiddleware(options: BridgeMiddlewareOptions): Bridge
       channel
     );
 
-  const middleware = ((req: IncomingMessage, res: ServerResponse, next: (err?: unknown) => void) => {
+  const middleware = ((req: TokenSafeRequest, res: TokenSafeResponse, next: (err?: unknown) => void) => {
     const rawUrl = String(req.url || '');
     const [pathname, search = ''] = rawUrl.split('?');
     const query = new URLSearchParams(search);

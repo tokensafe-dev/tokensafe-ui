@@ -254,6 +254,24 @@ browser: `certification/vue-vite-browser.json` — 65/65 cases, fixtures v21.
 ### 3. Vite Dev-Server Bridge (`tokensafe-ui/vite`)
 Automatically mounts `/__oumv/rpc` and generates session token descriptors (`.tokensafe/runtime.json`, mode `0600`) in dev mode. The same plugin line serves Solid (`framework: 'solid'`, dev-build owner tree) and Angular (`framework: 'angular'`, dev-build `window.ng` discovery plus a static `@Component` scanner for file/class ranges; Vite/Analog dev server only — Angular CLI `ng serve` is out of scope).
 
+### 4. Angular CLI (`ng serve`) — `tokensafe-ui:dev-server`
+
+Angular exposes no third-party Vite plugin slot, but its dev-server builder accepts extensions. `tokensafe-ui` registers the `dev-server` builder in `builders.json`, so a workspace can serve through it:
+
+```json
+{
+  "projects": {
+    "app": {
+      "architect": {
+        "serve": { "builder": "tokensafe-ui:dev-server" }
+      }
+    }
+  }
+}
+```
+
+`tokensafe inject` (engine ≥ 4.16.1) rewrites `architect.serve.builder` for every project, records the previous value and restores it on `--revert`. The builder injects the bridge module, serves it and hosts the OUMV controller over HTTP — the same L0–L4 surface as the Vite bridge. Certificate: `certification/angular-cli-browser.json` (72/72, Level 3, real Chrome on `ng serve`).
+
 ---
 
 ## Measured results

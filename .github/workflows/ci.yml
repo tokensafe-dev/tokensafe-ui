@@ -79,7 +79,7 @@ jobs:
       # package-lock.json instead of the pnpm workspace.
       - name: Install certification app dependencies
         run: |
-          for dir in certification/app certification/app-vue certification/app-solid certification/app-angular; do
+          for dir in certification/app certification/app-vue certification/app-solid certification/app-angular certification/app-angular-cli; do
             (cd "$dir" && npm ci --no-audit --no-fund)
           done
 
@@ -113,6 +113,15 @@ jobs:
               --fixtures vendor/oumv/fixtures/conformance-cases.json \
               --report "cert-fresh/$framework-vite-browser.json"
           done
+
+      # `ng serve` is a different transport (the Angular CLI builder, not Vite) and
+      # the committed angular-cli-browser.json had no CI counterpart until now.
+      - name: Certify the Angular CLI dev server (ng serve) in a real browser
+        run: |
+          node certification/app-angular-cli/certify-browser.mjs \
+            --certify vendor/oumv/packages/conformance/dist/cli/certify.js \
+            --fixtures vendor/oumv/fixtures/conformance-cases.json \
+            --report cert-fresh/angular-cli-browser.json
 
       - name: Certify the §8.5 read-only profile in a real browser
         env:

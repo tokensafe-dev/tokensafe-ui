@@ -3,7 +3,7 @@ import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { createBridgeMiddleware } from '../src/index.js';
+import { createBridgeMiddleware } from '../src/angular-builder/index.js';
 
 const BATCH = '[{"jsonrpc":"2.0","id":"wire-batch-a","method":"oumv/handshake","params":{"protocolVersion":"1.8.0"}},{"jsonrpc":"2.0","id":"wire-batch-b","method":"oumv/handshake","params":{"protocolVersion":"1.8.0"}},{"jsonrpc":"2.0","method":"notifications/oumv.state","params":{"sessionId":"wire-none"}}]';
 
