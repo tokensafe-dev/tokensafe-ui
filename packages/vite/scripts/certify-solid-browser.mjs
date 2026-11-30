@@ -45,6 +45,18 @@ if (!root) {
   process.exit(2);
 }
 
+// §12: the path-jail case needs a symlink inside the workspace that resolves out.
+const outsideTarget = path.join(path.dirname(root), 'oumv_conformance_outside.txt');
+const insideLink = path.join(root, '__oumv_conformance_symlink.txt');
+fs.writeFileSync(outsideTarget, 'SECRET\n');
+try { fs.unlinkSync(insideLink); } catch {}
+fs.symlinkSync('../oumv_conformance_outside.txt', insideLink);
+process.on('exit', () => {
+  try { fs.unlinkSync(insideLink); } catch {}
+  try { fs.unlinkSync(outsideTarget); } catch {}
+  try { fs.unlinkSync(path.join(root, '__oumv_conformance_bom_crlf.txt')); } catch {}
+});
+
 const run = (command, args, options = {}) =>
   new Promise((resolve) => {
     const child = spawn(command, args, { stdio: 'inherit', ...options });
