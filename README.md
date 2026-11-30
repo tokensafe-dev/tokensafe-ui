@@ -249,7 +249,7 @@ Registers Vue 3 components and Pinia stores for the in-process adapter, and the 
 (`framework: 'vue'` or auto-detected). The Vue bridge reads the app instance Vue's dev
 build leaves on the mount element, so components need no instrumentation; registered
 stores give `oumv/verify` real actions and state diffs. Certified Level 3 in a real
-browser: `certification/vue-vite-browser.json` — 50/50 cases, fixtures v19.
+browser: `certification/vue-vite-browser.json` — 50/50 cases, fixtures v20.
 
 ### 3. Vite Dev-Server Bridge (`tokensafe-ui/vite`)
 Automatically mounts `/__oumv/rpc` and generates session token descriptors (`.tokensafe/runtime.json`, mode `0600`) in dev mode. The same plugin line serves Solid (`framework: 'solid'`, dev-build owner tree) and Angular (`framework: 'angular'`, dev-build `window.ng` discovery plus a static `@Component` scanner for file/class ranges; Vite/Analog dev server only — Angular CLI `ng serve` is out of scope).
@@ -260,7 +260,7 @@ Automatically mounts `/__oumv/rpc` and generates session token descriptors (`.to
 
 ### 1. Conformance: Level 3 in a real browser
 
-`certification/react-vite-browser.json` — **50/50 cases (fixtures v19), Level 3**, produced by
+`certification/react-vite-browser.json` — **50/50 cases (fixtures v20), Level 3**, produced by
 `packages/vite/scripts/certify-react-browser.mjs`: it starts the committed
 `certification/app` through Vite, opens it in headless Chrome, waits for the bridge and
 runs `oumv-certify --url` against the dev server. `oumv/verify` dispatches real synthetic
