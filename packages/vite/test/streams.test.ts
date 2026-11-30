@@ -300,4 +300,112 @@ describe('OUMV streaming transports', () => {
       expect(response.status).toBe(401);
     }
   });
+
+  it('disconnects an SSE client whose buffer exceeds the bound', async () => {
+    let handler: any;
+    const writes: string[] = [];
+    let destroyed = false;
+    const res = {
+      writableLength: 1024,
+      destroyed: false,
+      writeHead() {},
+      write(chunk: string) { writes.push(String(chunk)); },
+      destroy() { destroyed = true; this.destroyed = true; },
+      end() {},
+    };
+    const req = { method: 'GET', headers: { 'x-oumv-session-token': TOKEN }, on() {} };
+    const detach = attachStreamTransports({
+      middlewares: { use(route, next) { if (route === '/bound/events') handler = next; } },
+      httpServer: null,
+      ssePaths: ['/bound/events'],
+      wsPaths: [],
+      authorize: () => true,
+      getTracesSince: () => [
+        { seq: 1, method: 'x', path: '/x', route: '/x', handler: 't', statusCode: 200, durationMs: 1 } as any,
+      ],
+      handleRpcPayload: async () => ({ statusCode: 200, body: {} }),
+      maxBufferedBytes: 10,
+      pollMs: 5,
+    });
+    handler(req, res);
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    expect(destroyed).toBe(true);
+    expect(writes.some((chunk) => chunk.includes('event: trace'))).toBe(false);
+    detach();
+  });
+
+  it('keeps independent cursors for two SSE tabs', async () => {
+    harness.pushTrace('first');
+    harness.pushTrace('second');
+
+    const fresh = await fetch(`${harness.url}/__oumv/events`, {
+      headers: { 'X-OUMV-Session-Token': TOKEN, 'Last-Event-ID': '0' },
+    });
+    const freshText = await readSseUntil(fresh, (chunk) => chunk.includes('id: 2'));
+    expect(freshText).toContain('id: 1');
+    expect(freshText).toContain('id: 2');
+
+    const caughtUp = await fetch(`${harness.url}/__oumv/events`, {
+      headers: { 'X-OUMV-Session-Token': TOKEN, 'Last-Event-ID': '1' },
+    });
+    const caughtUpText = await readSseUntil(caughtUp, (chunk) => chunk.includes('id: 2'));
+    expect(caughtUpText).not.toContain('id: 1');
+    expect(caughtUpText).toContain('"method":"second"');
+  });
+
+  it('reassembles a fragmented WebSocket text frame', async () => {
+    const url = new URL(harness.url);
+    const socket = net.connect(Number(url.port), url.hostname);
+    let buffer = Buffer.alloc(0);
+    socket.on('data', (chunk: Buffer) => {
+      buffer = Buffer.concat([buffer, chunk]);
+    });
+    const key = Buffer.from('0123456789abcdef').toString('base64');
+    await new Promise<void>((resolve, reject) => {
+      socket.once('error', reject);
+      socket.once('connect', () => {
+        socket.write(
+          `GET /__oumv/rpc HTTP/1.1\r\nHost: ${url.host}\r\nUpgrade: websocket\r\n` +
+            `Connection: Upgrade\r\nSec-WebSocket-Key: ${key}\r\n` +
+            'Sec-WebSocket-Version: 13\r\nX-OUMV-Session-Token: ' + TOKEN + '\r\n\r\n'
+        );
+        resolve();
+      });
+    });
+
+    const waitFor = async (predicate: (data: Buffer) => boolean): Promise<Buffer> => {
+      const started = Date.now();
+      while (!predicate(buffer)) {
+        if (Date.now() - started > 3000) throw new Error(`timeout waiting for websocket frame (buffer=${buffer.length} ${buffer.subarray(0, 120).toString('binary')})`);
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      return buffer;
+    };
+
+    const masked = (opcode: number, payload: Buffer, fin: boolean): Buffer => {
+      const mask = Buffer.from([1, 2, 3, 4]);
+      const body = Buffer.from(payload.map((value, index) => value ^ mask[index % 4]));
+      const header =
+        payload.length < 126
+          ? Buffer.from([(fin ? 0x80 : 0) | opcode, 0x80 | payload.length])
+          : Buffer.from([(fin ? 0x80 : 0) | opcode, 0x80 | 126, payload.length >> 8, payload.length & 0xff]);
+      return Buffer.concat([header, mask, body]);
+    };
+
+    const request = Buffer.from(JSON.stringify({ jsonrpc: '2.0', id: 7, method: 'oumv/handshake', params: {} }));
+    // A real client waits for 101 before sending frames; the server attaches its
+    // frame listener in the upgrade handler, so early bytes must not be raced.
+    await waitFor((view) => view.includes('\r\n\r\n'));
+    buffer = Buffer.alloc(0);
+    const half = Math.floor(request.length / 2);
+    socket.write(masked(0x1, request.subarray(0, half), false));
+    socket.write(masked(0x0, request.subarray(half), true));
+
+    const data = await waitFor((view) => view.length >= 4);
+    const frame = data;
+    const length = frame[1] & 0x7f;
+    const payload = frame.subarray(2, 2 + length).toString('utf-8');
+    expect(JSON.parse(payload).id).toBe(7);
+    socket.destroy();
+  });
 });

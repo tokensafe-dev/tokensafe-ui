@@ -39,6 +39,9 @@ export interface StreamTransportOptions {
   handleRpcPayload: (payload: any) => Promise<{ statusCode: number; body: any }>;
   heartbeatMs?: number;
   pollMs?: number;
+  /** §2.3: a client that lets this many bytes queue is disconnected and replays
+   * from Last-Event-ID; it never makes the dev server grow without bound. */
+  maxBufferedBytes?: number;
 }
 
 const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
@@ -185,6 +188,7 @@ class WebSocketPeer {
 export function attachStreamTransports(options: StreamTransportOptions): () => void {
   const heartbeatMs = options.heartbeatMs ?? 15_000;
   const pollMs = options.pollMs ?? 300;
+  const maxBufferedBytes = options.maxBufferedBytes ?? 1_000_000;
   const peers: WebSocketPeer[] = [];
   const cursors = new Map<WebSocketPeer, number>();
 
@@ -216,20 +220,33 @@ export function attachStreamTransports(options: StreamTransportOptions): () => v
     });
     res.write(': connected\n\n');
 
+    // §2.3: a client that stops reading must not grow the dev server's memory.
+    // Past the bound the socket is dropped; Last-Event-ID replays what it missed.
+    const writeSse = (chunk: string): boolean => {
+      if (res.destroyed) return false;
+      if (res.writableLength >= maxBufferedBytes) {
+        res.destroy();
+        return false;
+      }
+      res.write(chunk);
+      return true;
+    };
+
     const lastEventId = String(req.headers['last-event-id'] ?? '');
     let cursor = Number.parseInt(lastEventId, 10);
     if (!Number.isFinite(cursor)) cursor = 0;
 
     const flush = () => {
+      if (res.destroyed) return;
       if (options.getEventsSince) {
         for (const event of options.getEventsSince(cursor)) {
-          res.write(`id: ${event.seq}\nevent: ${event.type}\ndata: ${JSON.stringify(event.data)}\n\n`);
+          if (!writeSse(`id: ${event.seq}\nevent: ${event.type}\ndata: ${JSON.stringify(event.data)}\n\n`)) return;
           cursor = event.seq;
         }
         return;
       }
       for (const trace of options.getTracesSince(cursor)) {
-        res.write(`id: ${trace.seq}\nevent: trace\ndata: ${JSON.stringify(trace)}\n\n`);
+        if (!writeSse(`id: ${trace.seq}\nevent: trace\ndata: ${JSON.stringify(trace)}\n\n`)) return;
         cursor = trace.seq;
       }
     };
@@ -237,7 +254,7 @@ export function attachStreamTransports(options: StreamTransportOptions): () => v
 
     const poll = setInterval(flush, pollMs);
     const heartbeat = setInterval(() => {
-      res.write(`event: heartbeat\ndata: ${JSON.stringify(new Date().toISOString())}\n\n`);
+      writeSse(`event: heartbeat\ndata: ${JSON.stringify(new Date().toISOString())}\n\n`);
     }, heartbeatMs);
 
     const stop = () => {
