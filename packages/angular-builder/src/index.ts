@@ -273,6 +273,19 @@ export function createBridgeMiddleware(options: BridgeMiddlewareOptions): Bridge
           }
           sendJson(res, 200, result);
         } catch (error) {
+          if (process.env.TOKENSAFE_BUILDER_LOG) {
+            try {
+              const methods = Array.isArray(payload)
+                ? payload.map((entry: any) => `${entry?.method || entry?.id}`).join(',')
+                : String(payload?.method || '');
+              fs.appendFileSync(
+                process.env.TOKENSAFE_BUILDER_LOG,
+                `RPC-ERROR ${methods}: ${error instanceof Error ? error.stack || error.message : String(error)}\n`
+              );
+            } catch {
+              /* logging only */
+            }
+          }
           sendJson(res, 500, {
             jsonrpc: '2.0',
             id: payload?.id ?? null,
