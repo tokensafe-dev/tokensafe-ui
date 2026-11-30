@@ -44,10 +44,34 @@ export async function resolveProjectVite(rootDir: string): Promise<typeof import
   }
 }
 
+async function loadAngularPlugin(rootDir: string): Promise<any> {
+  const anchorPkg = path.join(rootDir, 'package.json');
+  let entry = '';
+  try {
+    entry = createRequire(anchorPkg).resolve('@analogjs/vite-plugin-angular');
+  } catch {
+    throw new Error(
+      `@analogjs/vite-plugin-angular is not installed in ${rootDir} — \`tokensafe dev\` serves Angular through Vite, so the app needs its template compiler: npm i -D @analogjs/vite-plugin-angular.`
+    );
+  }
+  const mod: any = await import(pathToFileURL(entry).href);
+  const factory = mod.angular ?? mod.default?.angular ?? mod.default;
+  if (typeof factory !== 'function') {
+    throw new Error(`@analogjs/vite-plugin-angular at ${entry} does not export an angular() plugin factory`);
+  }
+  return factory();
+}
+
 export async function startZeroFootprintViteServer(
   options: ZeroFootprintViteOptions = {}
 ): Promise<ViteDevServer> {
   const rootDir = path.resolve(options.rootDir || process.cwd());
+  // Angular before Vite: an Angular app needs its template compiler, and saying
+  // "install vite" when the real missing piece is the Angular plugin sends the
+  // user to the wrong fix.
+  const frameworkPlugins = (options.framework ?? 'react') === 'angular'
+    ? [await loadAngularPlugin(rootDir)]
+    : [];
   const vite = await resolveProjectVite(rootDir);
   // The mode must be forwarded: without it the plugin defaults to React and a
   // Vue/Solid app gets the React controller and bridge. React stays the default
@@ -72,7 +96,7 @@ export async function startZeroFootprintViteServer(
 
   const inlineConfig: InlineConfig = {
     root: rootDir,
-    plugins: [plugin],
+    plugins: [...frameworkPlugins, plugin],
     ...(Object.keys(serverConfig).length > 0 ? { server: serverConfig } : {}),
   };
 

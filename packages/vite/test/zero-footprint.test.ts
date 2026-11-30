@@ -7,6 +7,7 @@ import {
   getGlobalContractsPath,
   getGlobalRuntimeDescriptorPath,
   isTokensafeIgnoredInRepo,
+  startZeroFootprintViteServer,
   tokensafeReact,
   tokensafeUi,
   writeWorkspaceRuntimeDescriptor,
@@ -43,6 +44,15 @@ describe('@tokensafe-ui/vite Zero-Footprint Vite+React Mode', () => {
     }
     fs.rmSync(tmpRepo, { recursive: true, force: true });
     fs.rmSync(tmpHome, { recursive: true, force: true });
+  });
+
+  it('refuses to serve Angular without its template compiler plugin', async () => {
+    // Vite cannot compile Angular templates on its own. The old path started a
+    // plain Vite server and served a broken app; naming the missing package is
+    // the only useful answer.
+    await expect(
+      startZeroFootprintViteServer({ rootDir: tmpRepo, framework: 'angular', log: false })
+    ).rejects.toThrow(/@analogjs\/vite-plugin-angular/);
   });
 
   it('writes runtime descriptor globally without creating .tokensafe inside clean repos', () => {
