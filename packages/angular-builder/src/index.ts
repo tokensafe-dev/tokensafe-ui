@@ -251,7 +251,13 @@ export function createBridgeMiddleware(options: BridgeMiddlewareOptions): Bridge
             return;
           }
           if (kind === 'snapshot') broker.markSnapshot(sessionId, token);
-          channel.dispatch?.(kind, payload);
+          // The browser posts `{kind:'snapshot', snapshot}` / `{kind:'trace', trace}`;
+          // the controller's handlers expect the payload itself (that is what the
+          // Vite HMR channel delivers). Passing the wrapper made
+          // `snap.mountedComponents` undefined and crashed causality.
+          const inner =
+            kind === 'snapshot' ? payload.snapshot : kind === 'trace' ? payload.trace : payload;
+          channel.dispatch?.(kind, inner);
           res.writeHead(204);
           res.end();
           return;
@@ -295,7 +301,18 @@ export function createBridgeMiddleware(options: BridgeMiddlewareOptions): Bridge
       })
       .catch((error) => {
         if ((error as any)?.code === 'E_BODY_TOO_LARGE') {
-          sendJson(res, 413, { error: error instanceof Error ? error.message : String(error) });
+          // The body was not consumed, so this socket must not be reused: a keep-alive
+          // continuation would be read as the next request's headers and fail there
+          // (observed as a "fetch failed" on the following batched probe).
+          res.writeHead(413, { 'content-type': 'application/json', connection: 'close' });
+          res.end(JSON.stringify({ error: error instanceof Error ? error.message : String(error) }));
+          setImmediate(() => {
+            try {
+              req.destroy();
+            } catch {
+              /* already closed */
+            }
+          });
           return;
         }
         sendJson(res, 400, { error: error instanceof Error ? error.message : String(error) });

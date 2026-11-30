@@ -124,6 +124,17 @@ describe('Angular dev-server builder bridge', () => {
       expect(streamRes.body()).toContain('"kind":"verify"');
 
       // 5. The page's reply is dispatched to the controller's handler.
+      const snapshots: any[] = [];
+      (middleware.channel as any).on('oumv:angular-snapshot', (payload: any) => snapshots.push(payload));
+      const snap2 = fakeResponse();
+      await call(
+        middleware,
+        fakeRequest('POST', `/__oumv/rpc${query}`, { kind: 'snapshot', snapshot: { route: '/', mountedComponents: [{ name: 'App' }] } }),
+        snap2
+      );
+      // The handler must receive the snapshot itself, not the `{kind, snapshot}` wrapper.
+      expect(snapshots[0]?.mountedComponents?.[0]?.name).toBe('App');
+
       (middleware.channel as any).on('oumv:angular-verify-res', (payload: any) => replies.push({ kind: 'verify-res', payload }));
       const replyRes = fakeResponse();
       await call(
