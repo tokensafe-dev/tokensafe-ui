@@ -206,10 +206,16 @@ export function createBridgeMiddleware(options: BridgeMiddlewareOptions): Bridge
 
         // Otherwise it is a JSON-RPC call from the agent.
         try {
-          const result = await controller.handleRpcPayload(payload);
+          const result: any = await controller.handleRpcPayload(payload);
           if (result === undefined || result === null) {
             res.writeHead(204);
             res.end();
+            return;
+          }
+          // The controller answers `{statusCode, body}` (the Vite plugin unwraps it);
+          // over HTTP the body is the response and its status carries the code.
+          if (result && typeof result === 'object' && 'statusCode' in result && 'body' in result) {
+            sendJson(res, Number(result.statusCode) || 200, result.body);
             return;
           }
           sendJson(res, 200, result);

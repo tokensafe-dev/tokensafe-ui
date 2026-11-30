@@ -14,11 +14,28 @@
     },
     "./package.json": "./package.json"
   },
-  "files": ["dist", "builders.json", "README.md"],
+  "files": [
+    "dist",
+    "builders.json",
+    "README.md"
+  ],
   "peerDependencies": {
-    "@angular-devkit/architect": ">=20 <23",
-    "@angular/build": ">=20 <23",
+    "@angular-devkit/architect": ">=0.2000.0",
+    "@angular/build": ">=20 <23"
+  },
+  "scripts": {
+    "build": "tsup src/index.ts src/register.ts --format esm --dts --external @angular-devkit/architect --external @angular/build --external @tokensafe-ui/core --external @tokensafe-ui/vite"
+  },
+  "dependencies": {
     "@tokensafe-ui/core": "workspace:*",
     "@tokensafe-ui/vite": "workspace:*"
+  },
+  "peerDependenciesMeta": {
+    "@angular-devkit/architect": {
+      "optional": true
+    },
+    "@angular/build": {
+      "optional": true
+    }
   }
 }
