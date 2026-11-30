@@ -1,0 +1,24 @@
+{
+  "name": "@tokensafe-ui/angular-builder",
+  "version": "0.1.0",
+  "description": "OUMV adapter for the Angular CLI dev server: serveWithVite extensions, HTTP bridge and the OUMV RPC surface over ng serve",
+  "license": "Apache-2.0",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "builders": "./builders.json",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": ["dist", "builders.json", "README.md"],
+  "peerDependencies": {
+    "@angular-devkit/architect": ">=20 <23",
+    "@angular/build": ">=20 <23",
+    "@tokensafe-ui/core": "workspace:*",
+    "@tokensafe-ui/vite": "workspace:*"
+  }
+}

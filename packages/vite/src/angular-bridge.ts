@@ -121,7 +121,9 @@ export const ANGULAR_COLLECTOR = `
  * Served through Vite's module pipeline so `import.meta.hot` is injected; the
  * surface, trace and verify logic is the shared wire contract.
  */
-export function getAngularBridgeClientCode(): string {
+export function getAngularBridgeClientCode(
+  options: { transport?: 'hmr' | 'http'; endpoint?: string } = {}
+): string {
   return buildBridgeClientCode({
     framework: 'angular',
     globalName: '__OUMV_ANGULAR__',
@@ -130,6 +132,7 @@ export function getAngularBridgeClientCode(): string {
     rootExpression: "document.querySelector('app-root') || document.body",
     collectComponents: ANGULAR_COLLECTOR,
     surfaceComponentExpression: 'findOwningAngularComponent(el)',
-    transport: 'hmr',
+    transport: options.transport ?? 'hmr',
+    ...(options.endpoint ? { endpoint: options.endpoint } : {}),
   });
 }

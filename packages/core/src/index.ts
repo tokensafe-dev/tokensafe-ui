@@ -2,6 +2,7 @@ export const VERSION = '0.2.0';
 
 export { z } from 'zod';
 export * from './globals.js';
+export * from './bridge-broker.js';
 export * from './signals.js';
 export * from './types.js';
 export * from './component.js';

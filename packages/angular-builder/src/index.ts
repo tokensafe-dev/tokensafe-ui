@@ -1,0 +1,302 @@
+/**
+ * OUMV adapter for the Angular CLI dev server (`ng serve`).
+ *
+ * Angular exposes no third-party Vite plugin slot, so the adapter cannot reuse
+ * the Vite plugin. What it does expose (as an experimental API, see
+ * `@angular/build/src/builders/dev-server/builder.js`) is the dev-server
+ * builder's `execute(options, context, extensions)` where `extensions` accepts
+ * `indexHtmlTransformer` and `middleware`. That is enough for the same mount the
+ * Vite plugin performs: inject one module script, serve it, and host the OUMV
+ * RPC controller behind HTTP.
+ *
+ * The controller is transport-agnostic (`BridgeChannel`): it sends commands over
+ * the page's SSE stream and receives snapshots/traces/replies through POSTs.
+ */
+import fs from 'node:fs';
+import path from 'node:path';
+import { createRequire } from 'node:module';
+import { pathToFileURL } from 'node:url';
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import { BridgeBroker } from '@tokensafe-ui/core';
+import { getAngularBridgeClientCode, createAngularOumvController } from '@tokensafe-ui/vite';
+import type { BridgeChannel } from '@tokensafe-ui/vite';
+
+export const BRIDGE_SCRIPT_PATH = '/@oumv/angular-bridge.js';
+export const BRIDGE_RPC_PATH = '/__oumv/rpc';
+const WS_PREFIX = 'oumv:angular';
+const SUPPORTED_MAJOR = [20, 21, 22];
+
+/** Page → server message kinds the controller subscribes to. */
+const REPLY_KINDS = new Set(['snapshot', 'trace', 'observe-res', 'verify-res']);
+
+class HttpChannel implements BridgeChannel {
+  private handlers = new Map<string, Array<(data: any) => void>>();
+
+  constructor(private broker: BridgeBroker) {}
+
+  on(event: string, handler: (data: any) => void): void {
+    const list = this.handlers.get(event) ?? [];
+    list.push(handler);
+    this.handlers.set(event, list);
+  }
+
+  send(event: string, data: unknown): void {
+    const kind = event.startsWith(`${WS_PREFIX}-`) ? event.slice(WS_PREFIX.length + 1) : 'command';
+    const target = this.broker.freshest();
+    if (!target) return;
+    const payload = data && typeof data === 'object' ? (data as Record<string, unknown>) : {};
+    this.broker.command(target.sessionId, 'command', { kind, ...payload });
+  }
+
+  dispatch(kind: string, payload: unknown): void {
+    for (const handler of this.handlers.get(`${WS_PREFIX}-${kind}`) ?? []) {
+      try {
+        handler(payload);
+      } catch {
+        /* a failing page message must not kill the dev server */
+      }
+    }
+  }
+}
+
+export interface BridgeMiddlewareOptions {
+  clientCode: string;
+  broker?: BridgeBroker;
+  channel?: BridgeChannel;
+  controller?: { handleRpcPayload: (payload: unknown) => Promise<unknown> };
+  rootDir: string;
+  /** Injectable for tests; defaults to a real controller bound to `channel`. */
+  createController?: (rootDir: string, channel: BridgeChannel) => { handleRpcPayload: (payload: unknown) => Promise<unknown> };
+}
+
+export interface BridgeMiddleware {
+  (req: IncomingMessage, res: ServerResponse, next: (err?: unknown) => void): void;
+  broker: BridgeBroker;
+  channel: BridgeChannel;
+  controller: { handleRpcPayload: (payload: unknown) => Promise<unknown> };
+}
+
+function readBody(req: IncomingMessage, limitBytes = 4 * 1024 * 1024): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    req.on('data', (chunk: Buffer) => {
+      size += chunk.length;
+      if (size > limitBytes) {
+        reject(new Error(`request body exceeds ${limitBytes} bytes`));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf-8')));
+    req.on('error', reject);
+  });
+}
+
+function sendJson(res: ServerResponse, status: number, body: unknown): void {
+  const text = JSON.stringify(body);
+  res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+  res.end(text);
+}
+
+/**
+ * Serves the bridge module, the SSE stream and the JSON-RPC endpoint.
+ *
+ * `next()` is called for anything else, so the Angular dev server keeps serving
+ * the app exactly as before.
+ */
+export function createBridgeMiddleware(options: BridgeMiddlewareOptions): BridgeMiddleware {
+  const broker = options.broker ?? new BridgeBroker();
+  const channel = (options.channel ?? new HttpChannel(broker)) as BridgeChannel & { dispatch?: (kind: string, payload: unknown) => void };
+  const controller =
+    options.controller ??
+    (options.createController ?? ((rootDir: string, ch: BridgeChannel) => createAngularOumvController({ rootDir, channel: ch })))(
+      options.rootDir,
+      channel
+    );
+
+  const middleware = ((req: IncomingMessage, res: ServerResponse, next: (err?: unknown) => void) => {
+    const rawUrl = String(req.url || '');
+    const [pathname, search = ''] = rawUrl.split('?');
+    const query = new URLSearchParams(search);
+
+    if (pathname === BRIDGE_SCRIPT_PATH) {
+      res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-store' });
+      res.end(options.clientCode);
+      return;
+    }
+
+    if (pathname !== BRIDGE_RPC_PATH) {
+      next();
+      return;
+    }
+
+    const sessionId = query.get('session') || '';
+    const token = query.get('t') || '';
+
+    // GET without a session is the SSE stream registration; with one it is the stream itself.
+    if ((req.method || 'GET').toUpperCase() === 'GET') {
+      if (!sessionId) {
+        sendJson(res, 400, { error: 'session and t are required for the bridge stream' });
+        return;
+      }
+      const unsubscribe = broker.openStream(sessionId, token, (event, data) => {
+        res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+      });
+      if (!unsubscribe) {
+        sendJson(res, 403, { error: 'unknown session or token' });
+        return;
+      }
+      res.writeHead(200, {
+        'content-type': 'text/event-stream',
+        'cache-control': 'no-store',
+        connection: 'keep-alive',
+      });
+      res.write('event: ready\ndata: {}\n\n');
+      const heartbeat = setInterval(() => {
+        try {
+          res.write('event: ping\ndata: {}\n\n');
+        } catch {
+          /* closed */
+        }
+      }, 15000);
+      const cleanup = () => {
+        clearInterval(heartbeat);
+        unsubscribe();
+      };
+      req.on('close', cleanup);
+      res.on('close', cleanup);
+      return;
+    }
+
+    if ((req.method || 'GET').toUpperCase() !== 'POST') {
+      sendJson(res, 405, { error: 'use POST for the bridge or GET for the stream' });
+      return;
+    }
+
+    readBody(req)
+      .then(async (raw) => {
+        let payload: any;
+        try {
+          payload = raw ? JSON.parse(raw) : {};
+        } catch {
+          sendJson(res, 400, { error: 'invalid JSON body' });
+          return;
+        }
+        const kind = String(payload?.kind || '');
+
+        if (kind === 'register') {
+          const session = broker.register(payload.url, payload.title);
+          sendJson(res, 200, { sessionId: session.sessionId, token: session.token });
+          return;
+        }
+
+        if (sessionId && REPLY_KINDS.has(kind)) {
+          if (!broker.authenticate(sessionId, token)) {
+            sendJson(res, 403, { error: 'unknown session or token' });
+            return;
+          }
+          if (kind === 'snapshot') broker.markSnapshot(sessionId, token);
+          channel.dispatch?.(kind, payload);
+          res.writeHead(204);
+          res.end();
+          return;
+        }
+
+        // Otherwise it is a JSON-RPC call from the agent.
+        try {
+          const result = await controller.handleRpcPayload(payload);
+          if (result === undefined || result === null) {
+            res.writeHead(204);
+            res.end();
+            return;
+          }
+          sendJson(res, 200, result);
+        } catch (error) {
+          sendJson(res, 500, {
+            jsonrpc: '2.0',
+            id: payload?.id ?? null,
+            error: { code: -32603, message: error instanceof Error ? error.message : String(error) },
+          });
+        }
+      })
+      .catch((error) => {
+        sendJson(res, 400, { error: error instanceof Error ? error.message : String(error) });
+      });
+  }) as BridgeMiddleware;
+
+  middleware.broker = broker;
+  middleware.channel = channel;
+  middleware.controller = controller;
+  return middleware;
+}
+
+/** Injects the bridge module before `</head>` (head-prepend: Angular bootstraps after it). */
+export function injectBridgeScript(html: string, scriptPath = BRIDGE_SCRIPT_PATH): string {
+  const tag = `<script type="module" src="${scriptPath}"></script>`;
+  if (html.includes(tag)) return html;
+  if (/<\/head>/i.test(html)) return html.replace(/<\/head>/i, `${tag}</head>`);
+  return `${tag}${html}`;
+}
+
+function resolveAngularBuild(workspaceRoot: string): string {
+  const requireFromWorkspace = createRequire(path.join(workspaceRoot, 'package.json'));
+  let manifestPath = '';
+  try {
+    manifestPath = requireFromWorkspace.resolve('@angular/build/package.json');
+  } catch {
+    throw new Error(
+      `@angular/build is not installed in ${workspaceRoot} — the TokenSafe dev server wraps the Angular CLI dev server, so run it in an Angular workspace (npm i -D @angular/build).`
+    );
+  }
+  let version = '';
+  try {
+    version = String(JSON.parse(fs.readFileSync(manifestPath, 'utf-8')).version || '');
+  } catch {
+    version = '';
+  }
+  const major = Number(version.split('.')[0] || 0);
+  if (!SUPPORTED_MAJOR.includes(major)) {
+    throw new Error(
+      `@angular/build ${version || '(unknown)'} is not supported by the TokenSafe dev server (supported majors: ${SUPPORTED_MAJOR.join(', ')}). The builder wraps an experimental Angular API whose shape changes between majors.`
+    );
+  }
+  return manifestPath;
+}
+
+/**
+ * Builder entry: delegates to Angular's own dev-server builder with our
+ * extensions. Reimplementing `initialize`/`serveWithVite` would couple us to
+ * internals that change between minors; the extensions hook is the supported
+ * seam.
+ */
+export async function* devServerBuilder(options: unknown, context: any): AsyncIterable<unknown> {
+  const rootDir = String(context?.workspaceRoot || process.cwd());
+  const manifestPath = resolveAngularBuild(rootDir);
+  const builderPath = path.join(path.dirname(manifestPath), 'src/builders/dev-server/builder.js');
+  // `require` first: Angular ships this file as CommonJS and requiring it from the
+  // app root resolves its own dependencies correctly. A bundler-hosted test shim
+  // may be ESM only, hence the fallback (and the @vite-ignore so Vite does not
+  // try to transform a path outside its root).
+  const requireFromWorkspace = createRequire(path.join(rootDir, 'package.json'));
+  let official: any;
+  try {
+    official = requireFromWorkspace(builderPath);
+  } catch {
+    official = await import(/* @vite-ignore */ pathToFileURL(builderPath).href);
+  }
+  if (typeof official.execute !== 'function') {
+    throw new Error(`@angular/build at ${builderPath} does not export execute(); the private API moved.`);
+  }
+
+  const middleware = createBridgeMiddleware({
+    rootDir,
+    clientCode: getAngularBridgeClientCode({ transport: 'http', endpoint: BRIDGE_RPC_PATH }),
+  });
+
+  yield* official.execute(options, context, {
+    indexHtmlTransformer: async (html: string) => injectBridgeScript(html),
+    middleware: [middleware],
+  });
+}

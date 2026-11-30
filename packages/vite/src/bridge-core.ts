@@ -17,7 +17,7 @@
  *             `import.meta.hot` reference is emitted at all.
  */
 
-export type BridgeTransportKind = 'hmr' | 'next';
+export type BridgeTransportKind = 'hmr' | 'next' | 'http';
 
 export interface BridgeCoreOptions {
   /** Snapshot `framework` value: `react`, `vue`, `solid` or `angular`. */
@@ -196,7 +196,7 @@ function nextTransport(endpoint: string): string {
  */
 export function buildBridgeClientCode(options: BridgeCoreOptions): string {
   const transport =
-    options.transport === 'next'
+    options.transport === 'next' || options.transport === 'http'
       ? nextTransport(options.endpoint ?? NEXT_BRIDGE_ENDPOINT)
       : hmrTransport(options.eventPrefix);
 

@@ -1,0 +1,9 @@
+{
+  "builders": {
+    "dev-server": {
+      "description": "Angular dev server with the TokenSafe OUMV bridge mounted (OUMV adapter for ng serve)",
+      "implementation": "./dist/register.js",
+      "schema": "./dev-server-schema.json"
+    }
+  }
+}

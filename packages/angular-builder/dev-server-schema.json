@@ -1,0 +1,16 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema",
+  "$id": "https://tokensafe.dev/schemas/angular-builder/dev-server.json",
+  "title": "TokenSafe OUMV Angular dev server",
+  "type": "object",
+  "properties": {
+    "buildTarget": { "type": "string" },
+    "port": { "type": "number" },
+    "host": { "type": "string" },
+    "open": { "type": "boolean" },
+    "hmr": { "type": "boolean" },
+    "proxyConfig": { "type": "string" },
+    "allowedHosts": { "type": "array", "items": { "type": "string" } }
+  },
+  "additionalProperties": true
+}
