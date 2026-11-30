@@ -57,6 +57,22 @@ jobs:
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
+      # npm's `latest` is a dist-tag, not "highest version": a publish can be
+      # visible at /pkg/<version> while `latest` still points at the previous
+      # release (0.5.0 shipped the ng-serve builder and `latest` stayed 0.4.3).
+      - name: Ensure npm latest points at this release
+        run: |
+          VERSION=$(node -p "require('./packages/tokensafe-ui/package.json').version")
+          for i in $(seq 1 26); do
+            if npm view "tokensafe-ui@$VERSION" version >/dev/null 2>&1; then break; fi
+            echo "attempt ${i}/26: tokensafe-ui@${VERSION} not visible yet"
+            sleep 30
+          done
+          npm dist-tag add "tokensafe-ui@$VERSION" latest
+          npm view tokensafe-ui version
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         if: startsWith(github.ref, 'refs/tags/v')

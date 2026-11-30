@@ -1,0 +1,46 @@
+name: Dist-tag
+
+# `latest` is a dist-tag, not "the highest version". A release publishes and
+# moves it (see release.yml), but a version that was published while the tag
+# stayed behind — or a manual publish — needs a way to move it without
+# republishing. `npm dist-tag add` needs the org token, which lives in CI.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version to tag as latest (empty = packages/tokensafe-ui/package.json)'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  latest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22.x
+          registry-url: 'https://registry.npmjs.org'
+
+      - name: Move the latest dist-tag
+        run: |
+          VERSION="${{ inputs.version }}"
+          if [ -z "$VERSION" ]; then
+            VERSION=$(node -p "require('./packages/tokensafe-ui/package.json').version")
+          fi
+          for i in $(seq 1 20); do
+            if npm view "tokensafe-ui@$VERSION" version >/dev/null 2>&1; then break; fi
+            echo "attempt ${i}/20: tokensafe-ui@${VERSION} not visible yet"
+            sleep 30
+          done
+          npm dist-tag add "tokensafe-ui@$VERSION" latest
+          npm view tokensafe-ui version
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
