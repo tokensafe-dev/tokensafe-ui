@@ -717,10 +717,10 @@ export function createVueOumvController(options: VueRpcOptions) {
     return out.ok ? { ...payload, verify: out.result } : { ...payload, verifyError: out.error };
   };
 
-  const rpcSuccess = (id: any, result: any) => ({ statusCode: 200, body: { jsonrpc: '2.0', id: id ?? 1, result } });
+  const rpcSuccess = (id: any, result: any) => ({ statusCode: 200, body: { jsonrpc: '2.0', id: id ?? null, result } });
   const rpcError = (id: any, code: number, message: string, data?: any, statusCode = 200) => ({
     statusCode,
-    body: { jsonrpc: '2.0', id: id ?? 1, error: { code, message, ...(data !== undefined ? { data } : {}) } },
+    body: { jsonrpc: '2.0', id: id ?? null, error: { code, message, ...(data !== undefined ? { data } : {}) } },
   });
 
   const sessions = new Map<string, number>();
@@ -885,6 +885,18 @@ function workspaceDigest(rootDir: string): string {
 
   const dispatchOne = async (payload: any): Promise<{ statusCode: number; body: any }> => {
     const { id, method, params = {} } = payload || {};
+
+    // §2.1 (revision v1.20): the id is a string, number or null; params is an object.
+    if (id !== undefined && id !== null && typeof id !== 'string' && typeof id !== 'number') {
+      return rpcError(null, -32600, 'INVALID_REQUEST: id must be a string, number or null');
+    }
+    if (
+      payload &&
+      Object.prototype.hasOwnProperty.call(payload, 'params') &&
+      (payload.params === null || typeof payload.params !== 'object' || Array.isArray(payload.params))
+    ) {
+      return rpcError(id, -32602, 'INVALID_PARAMS: params must be an object');
+    }
 
     // §2.2/§2.1: a body without a method is an invalid request.
     if (!method || typeof method !== 'string') {
