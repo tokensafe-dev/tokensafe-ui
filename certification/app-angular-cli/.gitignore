@@ -1,0 +1,10 @@
+node_modules/
+dist/
+.angular/
+src/Created_New.ts
+src/EditTarget.ts
+src/SymbolTarget.ts
+src/DeleteTarget.ts
+src/RenameSource.ts
+src/RenameTarget.ts
+*.bak.*

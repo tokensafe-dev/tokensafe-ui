@@ -13,12 +13,17 @@
             "outputPath": "dist",
             "index": "src/index.html",
             "browser": "src/main.ts",
-            "tsConfig": "tsconfig.json"
+            "tsConfig": "tsconfig.json",
+            "optimization": false,
+            "sourceMap": true
           }
         },
         "serve": {
           "builder": "@tokensafe-ui/angular-builder:dev-server",
-          "options": { "buildTarget": "app:build", "port": 4300 }
+          "options": {
+            "buildTarget": "app:build",
+            "port": 4300
+          }
         }
       }
     }

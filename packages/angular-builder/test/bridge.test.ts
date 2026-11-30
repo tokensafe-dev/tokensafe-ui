@@ -166,6 +166,45 @@ describe('Angular dev-server builder bridge', () => {
     }
   });
 
+  it('answers a malformed body with a JSON-RPC parse error over HTTP 200', async () => {
+    const dir = tempApp();
+    const middleware = createBridgeMiddleware({ rootDir: dir, clientCode: 'export {};', createController: () => ({ handleRpcPayload: async () => ({}) }) });
+    try {
+      const res = fakeResponse();
+      const req: any = new EventEmitter();
+      req.method = 'POST';
+      req.url = '/__oumv/rpc';
+      req.headers = { 'content-type': 'application/json' };
+      req.destroy = () => {};
+      setImmediate(() => {
+        req.emit('data', Buffer.from('{not json'));
+        req.emit('end');
+      });
+      let nextCalled = false;
+      middleware(req, res, () => { nextCalled = true; });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(nextCalled).toBe(false);
+      expect(res.status).toBe(200);
+      expect(res.json().error.code).toBe(-32700);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses a non-JSON content type with 415', async () => {
+    const dir = tempApp();
+    const middleware = createBridgeMiddleware({ rootDir: dir, clientCode: 'export {};', createController: () => ({ handleRpcPayload: async () => ({}) }) });
+    try {
+      const res = fakeResponse();
+      const req = fakeRequest('POST', '/__oumv/rpc', { jsonrpc: '2.0', id: 1, method: 'oumv/handshake' });
+      req.headers = { 'content-type': 'text/plain' };
+      await call(middleware, req, res);
+      expect(res.status).toBe(415);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('injects the module script exactly once, head-prepend', () => {
     const html = '<html><head><title>App</title></head><body><app-root></app-root></body></html>';
     const once = injectBridgeScript(html);

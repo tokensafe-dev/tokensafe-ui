@@ -83,8 +83,10 @@ function readBody(req: IncomingMessage, limitBytes = 4 * 1024 * 1024): Promise<s
     req.on('data', (chunk: Buffer) => {
       size += chunk.length;
       if (size > limitBytes) {
-        reject(new Error(`request body exceeds ${limitBytes} bytes`));
-        req.destroy();
+        const error: any = new Error(`request body exceeds ${limitBytes} bytes`);
+        error.code = 'E_BODY_TOO_LARGE';
+        reject(error);
+        req.pause();
         return;
       }
       chunks.push(chunk);
@@ -175,16 +177,44 @@ export function createBridgeMiddleware(options: BridgeMiddlewareOptions): Bridge
       return;
     }
 
+    // §2.2: a JSON-RPC endpoint refuses a body that is not JSON.
+    const contentType = String((req.headers || {})['content-type'] || '');
+    if (contentType && !contentType.toLowerCase().includes('application/json')) {
+      sendJson(res, 415, { error: `unsupported content-type: ${contentType}` });
+      return;
+    }
+
     readBody(req)
       .then(async (raw) => {
         let payload: any;
         try {
           payload = raw ? JSON.parse(raw) : {};
         } catch {
-          sendJson(res, 400, { error: 'invalid JSON body' });
+          // §2.2: a malformed body is a JSON-RPC parse error answered with 200,
+          // not an HTTP-level rejection.
+          sendJson(res, 200, {
+            jsonrpc: '2.0',
+            id: null,
+            error: { code: -32700, message: 'Parse error: invalid JSON body' },
+          });
           return;
         }
         const kind = String(payload?.kind || '');
+
+        // §9.2: the frontend writer publishes a descriptor so discovery sees this
+        // dev server. The host header is the URL the page actually reached us on.
+        const host = String((req.headers || {}).host || '');
+        if (host) {
+          try {
+            const { writeWorkspaceRuntimeDescriptor } = await import('@tokensafe-ui/vite');
+            writeWorkspaceRuntimeDescriptor(options.rootDir, 'frontend', {
+              name: 'angular',
+              url: `http://${host}${BRIDGE_RPC_PATH}`,
+            });
+          } catch {
+            /* discovery is best effort; the RPC answer must not depend on it */
+          }
+        }
 
         if (kind === 'register') {
           const session = broker.register(payload.url, payload.title);
@@ -228,6 +258,10 @@ export function createBridgeMiddleware(options: BridgeMiddlewareOptions): Bridge
         }
       })
       .catch((error) => {
+        if ((error as any)?.code === 'E_BODY_TOO_LARGE') {
+          sendJson(res, 413, { error: error instanceof Error ? error.message : String(error) });
+          return;
+        }
         sendJson(res, 400, { error: error instanceof Error ? error.message : String(error) });
       });
   }) as BridgeMiddleware;
