@@ -101,7 +101,10 @@ if (fs.existsSync(seedScript)) {
 
 // Angular 22 refuses Node < 24.15: pin the interpreter explicitly so a developer's
 // default Node does not decide whether the certificate can run.
-const server = spawn('node', [path.join(root, 'node_modules', '@angular', 'cli', 'bin', 'ng.js'), 'serve', '--port', String(port)], {
+const requestLog = path.join(os.tmpdir(), `oumv-builder-requests-${process.pid}.log`);
+process.env.TOKENSAFE_BUILDER_LOG = requestLog;
+fs.writeFileSync(requestLog, '');
+const server = spawn('node', [path.join(root, 'node_modules', '@angular', 'cli', 'bin', 'ng.js'), 'serve', '--port', String(port), '--host', '127.0.0.1'], {
   cwd: root,
   stdio: ['ignore', 'pipe', 'pipe'],
   env: { ...process.env, PATH: `${nodeBin}${path.delimiter}${process.env.PATH || ''}` },
@@ -196,6 +199,12 @@ try {
   ]);
   fs.rmSync(markersFile, { force: true });
   cleanCreated();
+  // The conformance suite writes its fixture files; a leftover untyped
+  // `SymbolTarget.ts` breaks the strict build on the next run (and Angular then
+  // serves the cached last-good bundle, proving nothing).
+  for (const leftover of ['src/SymbolTarget.ts', 'src/EditTarget.ts', 'src/DeleteTarget.ts', 'src/RenameSource.ts']) {
+    fs.rmSync(path.join(root, leftover), { force: true });
+  }
 
   if (fs.existsSync(reportPath)) {
     const report = JSON.parse(fs.readFileSync(reportPath, 'utf-8'));
@@ -214,6 +223,9 @@ try {
   console.error(`✗ ${error instanceof Error ? error.message : error}`);
   console.error(`\nng serve log tail:\n${serverLog.split('\n').slice(-20).join('\n')}`);
 } finally {
+  try {
+    console.error(`\nbuilder request log:\n${fs.readFileSync(requestLog, 'utf-8').split('\n').slice(-40).join('\n')}`);
+  } catch {}
   await browser.close();
   server.kill('SIGTERM');
   await sleep(500);

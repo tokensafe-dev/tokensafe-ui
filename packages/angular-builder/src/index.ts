@@ -122,6 +122,16 @@ export function createBridgeMiddleware(options: BridgeMiddlewareOptions): Bridge
     const rawUrl = String(req.url || '');
     const [pathname, search = ''] = rawUrl.split('?');
     const query = new URLSearchParams(search);
+    if (process.env.TOKENSAFE_BUILDER_LOG) {
+      try {
+        fs.appendFileSync(
+          process.env.TOKENSAFE_BUILDER_LOG,
+          `${req.method || 'GET'} ${pathname} ${String((req.headers || {})['content-type'] || '')}\n`
+        );
+      } catch {
+        /* logging must never break the dev server */
+      }
+    }
 
     if (pathname === BRIDGE_SCRIPT_PATH) {
       res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-store' });
@@ -180,7 +190,12 @@ export function createBridgeMiddleware(options: BridgeMiddlewareOptions): Bridge
     // §2.2: a JSON-RPC endpoint refuses a body that is not JSON.
     const contentType = String((req.headers || {})['content-type'] || '');
     if (contentType && !contentType.toLowerCase().includes('application/json')) {
-      sendJson(res, 415, { error: `unsupported content-type: ${contentType}` });
+      // The fixture checks both the status and the JSON-RPC error code.
+      sendJson(res, 415, {
+        jsonrpc: '2.0',
+        id: null,
+        error: { code: -32600, message: `Invalid Request: unsupported content-type ${contentType}` },
+      });
       return;
     }
 
@@ -202,14 +217,22 @@ export function createBridgeMiddleware(options: BridgeMiddlewareOptions): Bridge
         const kind = String(payload?.kind || '');
 
         // §9.2: the frontend writer publishes a descriptor so discovery sees this
-        // dev server. The host header is the URL the page actually reached us on.
+        // dev server. Written when a page registers, not on every RPC: the registry
+        // entry names this very endpoint, and writing it mid-call makes the
+        // controller discover itself and fetch back into the request.
         const host = String((req.headers || {}).host || '');
-        if (host) {
+        if (host && kind === 'register') {
           try {
             const { writeWorkspaceRuntimeDescriptor } = await import('@tokensafe-ui/vite');
             writeWorkspaceRuntimeDescriptor(options.rootDir, 'frontend', {
+              type: 'frontend',
               name: 'angular',
+              version: '0.1.0',
               url: `http://${host}${BRIDGE_RPC_PATH}`,
+              capabilities: {
+                observeLevels: ['L0', 'L1', 'L2', 'L3', 'L4'],
+                transports: ['http'],
+              },
             });
           } catch {
             /* discovery is best effort; the RPC answer must not depend on it */

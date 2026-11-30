@@ -4,8 +4,8 @@
   "specVersion": "1.8.0",
   "fixtureVersion": 22,
   "total": 72,
-  "passed": 67,
-  "failed": 5,
+  "passed": 70,
+  "failed": 2,
   "skipped": 0,
   "attainedLevel": 0,
   "levels": {
@@ -311,14 +311,12 @@
     {
       "id": "discovery-descriptor-registers-frontend",
       "level": 1,
-      "status": "failed",
-      "error": "descriptor has no frontend entry (spec §9.2)"
+      "status": "passed"
     },
     {
       "id": "http-invalid-json-is-parse-error",
       "level": 1,
-      "status": "failed",
-      "error": "expected HTTP 200, got 400"
+      "status": "passed"
     },
     {
       "id": "http-missing-method-is-invalid-request",
@@ -328,19 +326,18 @@
     {
       "id": "http-wrong-content-type-refused",
       "level": 1,
-      "status": "failed",
-      "error": "expected HTTP 415, got 200"
+      "status": "passed"
     },
     {
       "id": "http-oversized-body-refused",
       "level": 1,
-      "status": "failed",
-      "error": "expected HTTP 413, got no status"
+      "status": "passed"
     },
     {
       "id": "http-batch-answers-only-requests",
       "level": 1,
-      "status": "passed"
+      "status": "failed",
+      "error": "expected a batch response array, got {\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32008,\"message\":\"fetch failed\"}}"
     },
     {
       "id": "http-empty-batch-refused",
@@ -393,7 +390,7 @@
       "status": "passed"
     }
   ],
-  "generatedAt": "2026-11-30T21:05:41.492Z",
+  "generatedAt": "2026-11-30T21:23:25.082Z",
   "environment": {
     "transport": "http",
     "profile": "frontend",
