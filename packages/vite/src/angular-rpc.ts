@@ -1,10 +1,17 @@
 import type { ViteDevServer } from 'vite';
+import type { BridgeChannel } from './channel.js';
 import { createReactOumvController, ANGULAR_RUNTIME_PROFILE } from './react-rpc.js';
 
 export interface AngularRpcOptions {
   rootDir: string;
   sessionToken?: string;
   server?: ViteDevServer;
+  /**
+   * Transport the controller dispatches over. The Vite plugin lets the
+   * controller derive a WS channel from `server`; the Angular CLI builder has no
+   * Vite server to attach to and supplies its own HTTP channel instead.
+   */
+  channel?: BridgeChannel;
   /** §8.5: register only the read methods; mutating methods answer -32601. */
   readOnly?: boolean;
 }
