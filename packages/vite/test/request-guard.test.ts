@@ -161,7 +161,9 @@ describe('tokensafe plugin cross-site guard', () => {
   let httpServer: EventEmitter & { address: () => null };
 
   const mount = (options: Parameters<typeof tokensafeReact>[0] = {}, viteServer: Record<string, unknown> = {}) => {
-    const plugin = tokensafeReact({ sessionToken: TOKEN, ...options });
+    // An explicit token now enforces auth by default; these cases cover the
+    // tokenless guard, so they opt out unless a test asks for requireAuth.
+    const plugin = tokensafeReact({ sessionToken: TOKEN, requireAuth: false, ...options });
     (plugin as any).configResolved({ command: 'serve', root: tmpDir });
     const handlers = new Map<string, (req: any, res: any) => void>();
     httpServer = Object.assign(new EventEmitter(), { address: () => null });

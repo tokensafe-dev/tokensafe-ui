@@ -16,3 +16,4 @@ export * from './angular-scan.js';
 export * from './runtime-store.js';
 export * from './zero-footprint.js';
 export * from './request-guard.js';
+export * from './session-token.js';

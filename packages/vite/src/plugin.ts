@@ -38,6 +38,7 @@ import {
 } from './vue-bridge.js';
 import { createVueOumvController } from './vue-rpc.js';
 import { attachStreamTransports } from './streams.js';
+import { presentedOumvSessionToken, resolveOumvSessionToken } from './session-token.js';
 import { isReadOnlyAbsentMethod } from './read-only.js';
 import {
   clearWorkspaceRuntimeDescriptor,
@@ -81,8 +82,18 @@ export type TokensafeFrameworkMode = 'auto' | 'tokensafe-ui' | 'react' | 'vue' |
 
 export interface TokensafeUiPluginOptions {
   enableRpc?: boolean;
+  /**
+   * OUMV §12 session token. Defaults to `TOKENSAFE_OUMV_AUTH_TOKEN` (then
+   * `OUMV_TOKEN`), which is how TokenSafe hands it over; without either a random
+   * token is generated and only published in the runtime descriptor.
+   */
   sessionToken?: string;
   framework?: TokensafeFrameworkMode;
+  /**
+   * Refuse OUMV requests that do not carry the session token (401, -32007).
+   * Defaults to true when a token came from `sessionToken` or the environment,
+   * false for the generated one; an explicit value always wins.
+   */
   requireAuth?: boolean;
   /**
    * Cross-origin pages allowed to call the OUMV endpoints, matched exactly
@@ -158,7 +169,10 @@ function writeRuntimeDescriptor(
 
 export function tokensafeUi(options: TokensafeUiPluginOptions = {}): Plugin {
   const enableRpc = options.enableRpc !== false;
-  const sessionToken = options.sessionToken || crypto.randomBytes(16).toString('hex');
+  const configuredToken = resolveOumvSessionToken(options.sessionToken);
+  const sessionToken = configuredToken || crypto.randomBytes(16).toString('hex');
+  // A token someone handed us (code or env) is meant to be enforced.
+  const requireAuth = options.requireAuth ?? Boolean(configuredToken);
   const readOnly = options.readOnly === true;
   let latestLiveSnapshot = 'view: empty\nelements: []';
   let resolvedMode: 'tokensafe-ui' | 'react' | 'vue' | 'solid' | 'angular' = resolveFrameworkMode(process.cwd(), options.framework);
@@ -261,12 +275,32 @@ export function tokensafeUi(options: TokensafeUiPluginOptions = {}): Plugin {
         ...(options.allowedHosts ?? []),
         ...(Array.isArray(viteAllowedHosts) ? viteAllowedHosts.map(String) : []),
       ];
-      const createGuard = (requireAuth: boolean) =>
+      const createGuard = (enforced: boolean) =>
         createOumvRequestGuard({
           allowedOrigins: options.allowedOrigins,
           allowedHosts: guardAllowedHosts,
-          requireAuth,
+          requireAuth: enforced,
         });
+
+      // A wrong token is always refused; a missing one only when auth is required.
+      const isAuthorized = (req: any): boolean => {
+        const providedToken = presentedOumvSessionToken(req);
+        return !(
+          (requireAuth && providedToken !== sessionToken) ||
+          (providedToken && providedToken !== sessionToken)
+        );
+      };
+      const denyUnauthorized = (res: any): void => {
+        res.statusCode = 401;
+        res.setHeader('Content-Type', 'application/json');
+        res.end(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id: null,
+            error: { code: -32007, message: 'PERMISSION_DENIED: invalid OUMV session token' },
+          })
+        );
+      };
 
       if (
         resolvedMode === 'react' ||
@@ -319,22 +353,7 @@ export function tokensafeUi(options: TokensafeUiPluginOptions = {}): Plugin {
           };
         }
 
-        const isAuthorized = (req: any): boolean => {
-          const providedToken = String(
-            req.headers?.['x-oumv-session-token'] ||
-              (typeof req.headers?.authorization === 'string' &&
-              req.headers.authorization.toLowerCase().startsWith('bearer ')
-                ? req.headers.authorization.slice(7).trim()
-                : '') ||
-              ''
-          );
-          return !(
-            (options.requireAuth && providedToken !== sessionToken) ||
-            (providedToken && providedToken !== sessionToken)
-          );
-        };
-
-        const guard = createGuard(options.requireAuth === true);
+        const guard = createGuard(requireAuth);
 
         const handleReactRpc = async (req: any, res: any) => {
           if (!admitOumvHttp(guard, req, res)) return;
@@ -431,14 +450,7 @@ export function tokensafeUi(options: TokensafeUiPluginOptions = {}): Plugin {
             }
 
             if (!isAuthorized(req)) {
-              res.statusCode = 401;
-              res.end(
-                JSON.stringify({
-                  jsonrpc: '2.0',
-                  id: null,
-                  error: { code: -32007, message: 'PERMISSION_DENIED: invalid OUMV session token' },
-                })
-              );
+              denyUnauthorized(res);
               return;
             }
 
@@ -523,13 +535,18 @@ export function tokensafeUi(options: TokensafeUiPluginOptions = {}): Plugin {
       server.ws.on('tokensafe-ui:snapshot', handleSnapshot);
       server.ws.on('agent-dom:snapshot', handleSnapshot);
 
-      // The native bridge never checks the session token, so the Host check
-      // always applies here (requireAuth does not protect this branch).
+      // The in-page native bridge talks over Vite's HMR socket, never this
+      // endpoint, so the Host check always applies here; agent calls still need
+      // the session token when it is enforced.
       const nativeGuard = createGuard(false);
 
       // JSON-RPC / HTTP Bridge endpoint for AI agents
       const handleRpc = async (req: any, res: any) => {
         if (!admitOumvHttp(nativeGuard, req, res)) return;
+        if (req.method === 'POST' && !isAuthorized(req)) {
+          denyUnauthorized(res);
+          return;
+        }
         const [core, patcher] = await Promise.all([loadNativeCore(), loadNativePatcher()]);
         if (req.method !== 'POST') {
           res.statusCode = 405;

@@ -48,6 +48,8 @@ import {
   createOumvRequestGuard,
   rejectOumvHttp,
   OUMV_CORS_ALLOW_HEADERS,
+  presentedOumvSessionToken,
+  resolveOumvSessionToken,
 } from '@tokensafe-ui/vite';
 import type { BridgeChannel } from '@tokensafe-ui/vite';
 
@@ -101,6 +103,14 @@ export interface BridgeMiddlewareOptions {
   allowedOrigins?: string[];
   /** Extra non-loopback Host names (DNS-rebinding guard); also `OUMV_ALLOWED_HOSTS`. */
   allowedHosts?: string[];
+  /**
+   * OUMV §12 session token for agent JSON-RPC calls. Defaults to
+   * `TOKENSAFE_OUMV_AUTH_TOKEN` (then `OUMV_TOKEN`). The page's own bridge
+   * messages keep their per-page broker token and never need it.
+   */
+  sessionToken?: string;
+  /** Refuse agent calls without the token; defaults to true when a token is configured. */
+  requireAuth?: boolean;
 }
 
 export interface BridgeMiddleware {
@@ -151,7 +161,10 @@ export function createBridgeMiddleware(options: BridgeMiddlewareOptions): Bridge
       options.rootDir,
       channel
     );
-  // The Angular bridge has no session token: Origin and Host are always checked.
+  const sessionToken = resolveOumvSessionToken(options.sessionToken);
+  const requireAuth = options.requireAuth ?? Boolean(sessionToken);
+  // The page bridge registers without the session token, so Origin and Host are
+  // always checked; agent JSON-RPC calls additionally need the token when set.
   const guard = createOumvRequestGuard({
     allowedOrigins: options.allowedOrigins,
     allowedHosts: options.allowedHosts,
@@ -289,6 +302,7 @@ export function createBridgeMiddleware(options: BridgeMiddlewareOptions): Bridge
               name: 'angular',
               version: '0.1.0',
               url: `http://${host}${BRIDGE_RPC_PATH}`,
+              ...(sessionToken ? { sessionToken } : {}),
               capabilities: {
                 observeLevels: ['L0', 'L1', 'L2', 'L3', 'L4'],
                 transports: ['http'],
@@ -324,6 +338,15 @@ export function createBridgeMiddleware(options: BridgeMiddlewareOptions): Bridge
         }
 
         // Otherwise it is a JSON-RPC call from the agent.
+        const presented = presentedOumvSessionToken(req as any);
+        if (sessionToken && (requireAuth || presented) && presented !== sessionToken) {
+          sendJson(res, 401, {
+            jsonrpc: '2.0',
+            id: null,
+            error: { code: -32007, message: 'PERMISSION_DENIED: invalid OUMV session token' },
+          });
+          return;
+        }
         try {
           const result: any = await controller.handleRpcPayload(payload);
           if (result === undefined || result === null) {

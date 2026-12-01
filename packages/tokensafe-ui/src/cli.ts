@@ -32,12 +32,21 @@ function parseCliArgs(argv: string[]): CliArgs {
   return { command, args, flags };
 }
 
+/** OUMV §12 session token from the environment (how TokenSafe hands it over), never argv. */
+function envSessionTokenHeaders(): Record<string, string> {
+  for (const name of ['TOKENSAFE_OUMV_AUTH_TOKEN', 'OUMV_TOKEN']) {
+    const value = String(process.env[name] ?? '').trim();
+    if (value) return { 'X-OUMV-Session-Token': value };
+  }
+  return {};
+}
+
 async function callRpc(devServerUrl: string, method: string, params: any) {
   for (const endpoint of ['/__tokensafe_ui/rpc', '/__agent_dom/rpc']) {
     try {
       const res = await fetch(`${devServerUrl}${endpoint}`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...envSessionTokenHeaders() },
         body: JSON.stringify({ method, params }),
       });
       if (res.ok) {
