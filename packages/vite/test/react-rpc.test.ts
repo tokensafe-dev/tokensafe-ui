@@ -395,17 +395,20 @@ export default function App() {
 
   it('dispatches live browser snapshot, traces, and verify over Vite WS', async () => {
     const handlers: Record<string, Function> = {};
+    const sent: Array<{ event: string; payload: any }> = [];
     const fakeServer: any = {
       ws: {
         on: (ev: string, fn: Function) => {
           handlers[ev] = fn;
         },
         send: (ev: string, payload: any) => {
+          sent.push({ event: ev, payload });
           if (ev === 'oumv:react-observe') {
             handlers['oumv:react-observe-res']?.({
               requestId: payload.requestId,
               snapshot: {
                 framework: 'react',
+                tabId: 'tab-42',
                 route: '/pricing',
                 title: 'Pricing',
                 elementCount: 42,
@@ -421,13 +424,14 @@ export default function App() {
               },
             });
           } else if (ev === 'oumv:react-verify') {
+            const failed = payload.action === 'fail';
             handlers['oumv:react-verify-res']?.({
               requestId: payload.requestId,
-              status: 'passed',
+              status: failed ? 'failed' : 'passed',
               target: payload.target,
               action: payload.action,
-              diff: { text: { before: 'Monthly', after: 'Annual' } },
-              surfaceDiff: [{ op: 'text', target: 'btn-annual', before: 'Monthly', after: 'Annual' }],
+              ...(failed ? { error: 'the step threw' } : { diff: { text: { before: 'Monthly', after: 'Annual' } } }),
+              surfaceDiff: failed ? [] : [{ op: 'text', target: 'btn-annual', before: 'Monthly', after: 'Annual' }],
               durationMs: 4.2,
               latency: { actionMs: 1.1, totalMs: 4.2 },
             });
@@ -439,6 +443,7 @@ export default function App() {
     const controller = createReactOumvController({ rootDir: tmpDir, server: fakeServer });
     handlers['oumv:react-snapshot']?.({
       framework: 'react',
+      tabId: 'tab-42',
       route: '/pricing',
       title: 'Pricing',
       elementCount: 42,
@@ -477,6 +482,26 @@ export default function App() {
     expect(verify.body.result.status).toBe('passed');
     expect(verify.body.result.diff.text.after).toBe('Annual');
     expect(verify.body.result.evidence.provenance).toBe('runtime');
+
+    // §7.4: the command names the tab that answered, so other open tabs stay
+    // passive instead of each executing the click themselves.
+    const verifyCommand = sent.filter((item) => item.event === 'oumv:react-verify').pop();
+    expect(verifyCommand?.payload.tabId).toBe('tab-42');
+
+    // A multi-step scenario with one failed step is not a passing verification.
+    const multi = await controller.handleRpcPayload({
+      id: 4,
+      method: 'oumv/verify',
+      params: {
+        target: 'btn-annual',
+        steps: [
+          { target: 'btn-annual', action: 'click' },
+          { target: 'btn-annual', action: 'fail' },
+        ],
+      },
+    });
+    expect(multi.body.result.status).toBe('failed');
+    expect(multi.body.result.steps[1].status).toBe('failed');
   });
 
   it('keeps tokensafe-ui mode when @tokensafe-ui/core is in dependencies', () => {

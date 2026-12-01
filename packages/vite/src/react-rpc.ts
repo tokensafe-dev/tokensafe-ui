@@ -627,6 +627,13 @@ export function createReactOumvController(options: ReactRpcOptions) {
   const isBrowserConnected = () =>
     Boolean(latestSnapshot) || (lastClientSeenAt > 0 && Date.now() - lastClientSeenAt < 60_000);
 
+  // §7.4: the last tab that answered is the only one a command may target;
+  // without it every open tab executes the action and the first reply wins.
+  const targetTabId = () => {
+    const id = (latestSnapshot as Record<string, any> | null)?.tabId;
+    return typeof id === 'string' && id ? id : undefined;
+  };
+
   const requestFreshBrowserObserve = async (timeoutMs = 800): Promise<void> => {
     if (!channel || !isBrowserConnected()) return;
     const requestId = crypto.randomUUID();
@@ -640,7 +647,7 @@ export function createReactOumvController(options: ReactRpcOptions) {
         reject: () => resolve(),
         timer,
       });
-      channel.send(`${profile.wsPrefix}-observe`, { requestId });
+      channel.send(`${profile.wsPrefix}-observe`, { requestId, ...(targetTabId() ? { tabId: targetTabId() } : {}) });
     });
   };
 
@@ -673,7 +680,13 @@ export function createReactOumvController(options: ReactRpcOptions) {
           resolve({ status: 'failed', errorCode: ERR_INTERNAL, error: err.message }),
         timer,
       });
-      channel.send(`${profile.wsPrefix}-verify`, { requestId, target, action, payload });
+      channel.send(`${profile.wsPrefix}-verify`, {
+        requestId,
+        target,
+        action,
+        payload,
+        ...(targetTabId() ? { tabId: targetTabId() } : {}),
+      });
     });
   };
 
@@ -717,10 +730,14 @@ export function createReactOumvController(options: ReactRpcOptions) {
         });
       }
       const last = results[results.length - 1];
+      // A multi-step scenario passes only when every step passed; reporting
+      // `passed` for a scenario with a failed step claimed a verification that
+      // never happened (Go/Vue already answer the failed status).
+      const failedStep = results.find((step) => step.status !== 'passed');
       return {
         ok: true,
         result: {
-          status: 'passed',
+          status: failedStep ? 'failed' : 'passed',
           target: target || last.target,
           statusCode: last.statusCode,
           steps: results,
