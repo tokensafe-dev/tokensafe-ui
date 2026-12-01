@@ -223,4 +223,14 @@ describe('tokensafe plugin session token from the environment', () => {
     httpServer.emit('listening');
     expect(readDescriptor().frontend.sessionToken).toBe('env-token');
   });
+
+  it('denies the runtime descriptor directory to the dev server', () => {
+    // The repo-local descriptor can carry the token; Vite serves dot-files under
+    // the root by default, so fs.deny must cover it (this used to hand the token
+    // to any LAN caller while the RPC itself was token-protected).
+    const config: any = (tokensafeReact() as any).config();
+    expect(config.server.fs.deny).toEqual(
+      expect.arrayContaining(['.tokensafe/**', '**/.tokensafe/**'])
+    );
+  });
 });
