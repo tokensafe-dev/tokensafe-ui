@@ -176,6 +176,18 @@ try {
   const markersFile = path.join(os.tmpdir(), `oumv-angular-cli-markers-${process.pid}.json`);
   fs.writeFileSync(markersFile, JSON.stringify(markers, null, 2));
 
+  // §12: the builder enforces its session token by default. Read the token it
+  // published to the local 0600 descriptor (never served over HTTP).
+  const descriptorFile = path.join(
+    process.env.TOKENSAFE_HOME,
+    'runtimes',
+    crypto.createHash('sha256').update(fs.realpathSync(root)).digest('hex').slice(0, 16) + '.json'
+  );
+  let sessionToken = '';
+  try {
+    sessionToken = JSON.parse(fs.readFileSync(descriptorFile, 'utf-8'))?.frontend?.sessionToken || '';
+  } catch {}
+
   const createdFile = path.resolve(root, markers.newFile);
   const cleanCreated = () => {
     if (createdFile.startsWith(path.resolve(root) + path.sep)) fs.rmSync(createdFile, { force: true });
@@ -189,6 +201,7 @@ try {
     '--framework', 'angular',
     '--profile', 'frontend',
     '--url', `${baseUrl}/__oumv/rpc`,
+    ...(sessionToken ? ['--token', sessionToken] : []),
     '--fixtures', fixturesPath,
     '--markers', `@${markersFile}`,
     '--report', reportPath,

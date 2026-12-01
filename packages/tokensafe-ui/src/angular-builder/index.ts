@@ -12,6 +12,7 @@
  * The controller is transport-agnostic (`BridgeChannel`): it sends commands over
  * the page's SSE stream and receives snapshots/traces/replies through POSTs.
  */
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
@@ -105,11 +106,12 @@ export interface BridgeMiddlewareOptions {
   allowedHosts?: string[];
   /**
    * OUMV §12 session token for agent JSON-RPC calls. Defaults to
-   * `TOKENSAFE_OUMV_AUTH_TOKEN` (then `OUMV_TOKEN`). The page's own bridge
-   * messages keep their per-page broker token and never need it.
+   * `TOKENSAFE_OUMV_AUTH_TOKEN` (then `OUMV_TOKEN`); without either a random
+   * token is generated and published only in the local 0600 descriptor. The
+   * page's own bridge messages keep their per-page broker token and never need it.
    */
   sessionToken?: string;
-  /** Refuse agent calls without the token; defaults to true when a token is configured. */
+  /** Refuse agent calls without the token; defaults to true (generated token included). */
   requireAuth?: boolean;
 }
 
@@ -172,8 +174,11 @@ export function createBridgeMiddleware(options: BridgeMiddlewareOptions): Bridge
       options.rootDir,
       channel
     );
-  const sessionToken = resolveOumvSessionToken(options.sessionToken);
-  const requireAuth = options.requireAuth ?? Boolean(sessionToken);
+  const configuredToken = resolveOumvSessionToken(options.sessionToken);
+  const sessionToken = configuredToken || crypto.randomBytes(16).toString('hex');
+  // Enforced by default even for the generated token: an unauthenticated OUMV
+  // surface on a dev server is what a DNS-rebinding page is looking for.
+  const requireAuth = options.requireAuth ?? true;
   // The page bridge registers without the session token, so Origin and Host are
   // always checked; agent JSON-RPC calls additionally need the token when set.
   const guard = createOumvRequestGuard({

@@ -150,6 +150,8 @@ describe('Angular dev-server builder bridge', () => {
       const rpcMiddleware = createBridgeMiddleware({
         rootDir: dir,
         clientCode: 'export {};',
+        // Routing is the subject here; the now-default token gate is opted out.
+        requireAuth: false,
         createController: () => ({ handleRpcPayload: async (payload: any) => ({ jsonrpc: '2.0', id: payload.id, result: { method: payload.method } }) }),
       });
       const rpcRes = fakeResponse();

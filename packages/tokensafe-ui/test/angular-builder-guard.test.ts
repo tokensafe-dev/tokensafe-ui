@@ -60,6 +60,9 @@ describe('Angular bridge cross-site guard', () => {
     return createBridgeMiddleware({
       rootDir: dir,
       clientCode: 'export {};',
+      // These cases exercise the cross-site guard, not the token gate; the
+      // token is enforced by default now, so opt out explicitly.
+      requireAuth: false,
       createController: () => ({
         handleRpcPayload: async (payload: any) => ({ statusCode: 200, body: { jsonrpc: '2.0', id: payload?.id, result: { ok: true } } }),
       }),
