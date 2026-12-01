@@ -133,14 +133,25 @@ describe('Angular bridge session token', () => {
     expect((await call(explicit, fakeRequest('POST', '/__oumv/rpc', { 'x-oumv-session-token': 'code-token' }, RPC))).status).toBe(200);
   });
 
-  it('respects requireAuth: false and stays open without any token', async () => {
+  it('respects an explicit requireAuth: false and enforces the generated token otherwise', async () => {
     process.env.TOKENSAFE_OUMV_AUTH_TOKEN = 'env-token';
     const optOut = make({ requireAuth: false });
     expect((await call(optOut, fakeRequest('POST', '/__oumv/rpc', {}, RPC))).status).toBe(200);
     expect((await call(optOut, fakeRequest('POST', '/__oumv/rpc', { 'x-oumv-session-token': 'wrong' }, RPC))).status).toBe(401);
 
+    // D3: a generated token that is not required is not a token. Without a
+    // configured token the builder now generates one and enforces it; the
+    // local descriptor is the handoff, never the HTTP surface.
     delete process.env.TOKENSAFE_OUMV_AUTH_TOKEN;
-    const open = make();
-    expect((await call(open, fakeRequest('POST', '/__oumv/rpc', {}, RPC))).status).toBe(200);
+    const enforced = make();
+    expect((await call(enforced, fakeRequest('POST', '/__oumv/rpc', {}, RPC))).status).toBe(401);
+    const register = await call(
+      enforced,
+      fakeRequest('POST', '/__oumv/rpc', {}, { kind: 'register', url: 'http://localhost:4200/', title: 'app' })
+    );
+    expect(register.status).toBe(200);
+    const generated = JSON.parse(fs.readFileSync(getGlobalRuntimeDescriptorPath(dir), 'utf-8')).frontend.sessionToken;
+    expect(generated).toMatch(/^[0-9a-f]{32}$/);
+    expect((await call(enforced, fakeRequest('POST', '/__oumv/rpc', { 'x-oumv-session-token': generated }, RPC))).status).toBe(200);
   });
 });

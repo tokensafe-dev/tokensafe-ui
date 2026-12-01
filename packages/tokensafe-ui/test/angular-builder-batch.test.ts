@@ -48,7 +48,8 @@ describe('batch repro on a real controller', () => {
       "import { Component } from '@angular/core';\n@Component({ selector: 'app-root', standalone: true, template: '<button data-agent-id=\"probe-btn\">go</button>' })\nexport class AppComponent {}\n"
     );
     process.env.TOKENSAFE_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'oumv-batch-home-'));
-    const middleware = createBridgeMiddleware({ rootDir: dir, clientCode: 'export {};' });
+    // The §2.3 batch shape is the subject; token enforcement defaults on now.
+    const middleware = createBridgeMiddleware({ rootDir: dir, clientCode: 'export {};', requireAuth: false });
     const res = fakeResponse();
     middleware(fakeRequest('/__oumv/rpc', BATCH), res, () => {});
     await new Promise((resolve) => setTimeout(resolve, 300));
