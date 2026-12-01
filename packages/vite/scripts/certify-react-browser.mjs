@@ -94,6 +94,17 @@ const address = server.httpServer.address();
 const port = typeof address === 'object' && address ? address.port : 5173;
 const baseUrl = `http://127.0.0.1:${port}`;
 console.log(`▸ Vite dev server: ${baseUrl}`);
+// §12: the plugin enforces its session token by default. Read the token it
+// published to the local 0600 descriptor (it is never served over HTTP).
+const descriptorFile = path.join(
+  process.env.TOKENSAFE_HOME,
+  'runtimes',
+  crypto.createHash('sha256').update(fs.realpathSync(root)).digest('hex').slice(0, 16) + '.json'
+);
+let sessionToken = '';
+try {
+  sessionToken = JSON.parse(fs.readFileSync(descriptorFile, 'utf-8'))?.frontend?.sessionToken || '';
+} catch {}
 
 const browser = await chromium.launch({ channel: browserChannel, headless: true });
 let exitCode = 1;
@@ -168,6 +179,7 @@ try {
     'frontend',
     '--url',
     `${baseUrl}/__oumv/rpc`,
+    ...(sessionToken ? ['--token', sessionToken] : []),
     '--fixtures',
     fixturesPath,
     '--markers',
