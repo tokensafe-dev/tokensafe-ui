@@ -184,6 +184,23 @@ export function tokensafeUi(options: TokensafeUiPluginOptions = {}): Plugin {
     name: 'tokensafe-ui',
     enforce: 'pre',
 
+    /**
+     * The runtime descriptor can carry the OUMV session token and lives under
+     * `<root>/.tokensafe/runtime.json` when the directory exists or is ignored.
+     * Vite serves dot-files under the root by default, which handed the token to
+     * any LAN/browser caller — exactly the auth surface requireAuth protects.
+     * Deny the directory (and keep Vite's own sensitive defaults).
+     */
+    config() {
+      return {
+        server: {
+          fs: {
+            deny: ['.env', '.env.*', '*.{crt,pem}', '**/.git/**', '.tokensafe/**', '**/.tokensafe/**'],
+          },
+        },
+      };
+    },
+
     configResolved(config: ResolvedConfig) {
       isServeCommand = config.command === 'serve';
       resolvedMode = resolveFrameworkMode(config.root || process.cwd(), options.framework);

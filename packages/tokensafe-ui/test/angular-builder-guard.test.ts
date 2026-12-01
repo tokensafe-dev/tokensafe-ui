@@ -124,4 +124,11 @@ describe('Angular bridge cross-site guard', () => {
     const script = await call(mw, fakeRequest('GET', BRIDGE_SCRIPT_PATH, { host: 'localhost:4200' }));
     expect(script.status).toBe(200);
   });
+
+  it('never serves the runtime descriptor directory', async () => {
+    // It can carry the OUMV session token; requireAuth is pointless if the dev
+    // server hands the token to any caller.
+    const res = await call(make(), fakeRequest('GET', '/.tokensafe/runtime.json', { host: 'localhost:4200' }));
+    expect(res.status).toBe(404);
+  });
 });

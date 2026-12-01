@@ -191,6 +191,18 @@ export function createBridgeMiddleware(options: BridgeMiddlewareOptions): Bridge
     const rawUrl = String(req.url || '');
     const [pathname, search = ''] = rawUrl.split('?');
     const query = new URLSearchParams(search);
+    // The runtime descriptor under .tokensafe can carry the OUMV session token;
+    // the dev server must never serve it (same rule as the Vite fs.deny entry).
+    if (pathname === '/.tokensafe' || pathname.startsWith('/.tokensafe/')) {
+      const mutable = res as any;
+      if (typeof mutable.writeHead === 'function') {
+        mutable.writeHead(404, { 'Content-Type': 'text/plain' });
+      } else {
+        mutable.statusCode = 404;
+      }
+      res.end('Not found');
+      return;
+    }
     if (process.env.TOKENSAFE_BUILDER_LOG) {
       try {
         fs.appendFileSync(
