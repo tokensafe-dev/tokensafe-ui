@@ -598,6 +598,21 @@ export function tokensafeUi(options: TokensafeUiPluginOptions = {}): Plugin {
               return;
             }
 
+            // Native branch only: every path the client names is confined to the
+            // project root (an absolute filePath used to be loaded and patched as-is),
+            // and VCS internals or credential files are never readable.
+            const resolveProjectFile = (candidate: string): string | null => {
+              if (!candidate) return null;
+              const root = path.resolve(server.config.root);
+              const abs = path.isAbsolute(candidate)
+                ? path.resolve(candidate)
+                : path.resolve(root, candidate);
+              if (abs !== root && !abs.startsWith(root + path.sep)) return null;
+              const rel = path.relative(root, abs);
+              if (/(^|[\\/])(\.env(\..*)?|\.git)([\\/]|$)/i.test(rel)) return null;
+              return abs;
+            };
+
             switch (method) {
               case 'oumv/handshake':
               case 'handshake': {
@@ -790,6 +805,11 @@ export function tokensafeUi(options: TokensafeUiPluginOptions = {}): Plugin {
               case 'test_action': {
                 const { componentId, action, payload, filePath, expect, assert } = (params || {}) as any;
                 try {
+                  if (readOnly) {
+                    res.statusCode = 403;
+                    res.end(JSON.stringify({ error: 'read-only deployment: test_action is disabled' }));
+                    return;
+                  }
                   if (!core.activeInstances.has(componentId)) {
                     const candidates = [
                       filePath,
@@ -800,10 +820,8 @@ export function tokensafeUi(options: TokensafeUiPluginOptions = {}): Plugin {
                     ].filter(Boolean);
 
                     for (const cand of candidates) {
-                      const resolvedCand = path.isAbsolute(cand)
-                        ? cand
-                        : path.resolve(server.config.root, cand);
-                      if (fs.existsSync(resolvedCand)) {
+                      const resolvedCand = resolveProjectFile(String(cand));
+                      if (resolvedCand && fs.existsSync(resolvedCand)) {
                         try {
                           const mod = await server.ssrLoadModule(resolvedCand);
                           for (const exp of Object.values(mod)) {
@@ -841,10 +859,8 @@ export function tokensafeUi(options: TokensafeUiPluginOptions = {}): Plugin {
                     ].filter(Boolean);
 
                     for (const cand of candidates) {
-                      const resolvedCand = path.isAbsolute(cand)
-                        ? cand
-                        : path.resolve(server.config.root, cand);
-                      if (fs.existsSync(resolvedCand)) {
+                      const resolvedCand = resolveProjectFile(String(cand));
+                      if (resolvedCand && fs.existsSync(resolvedCand)) {
                         try {
                           const mod = await server.ssrLoadModule(resolvedCand);
                           for (const exp of Object.values(mod)) {
@@ -908,14 +924,23 @@ export function tokensafeUi(options: TokensafeUiPluginOptions = {}): Plugin {
               }
 
               case 'apply_patch': {
-                const { filePath, patch } = params as {
+                if (readOnly) {
+                  res.statusCode = 403;
+                  res.end(JSON.stringify({ error: 'read-only deployment: apply_patch is disabled' }));
+                  return;
+                }
+                const { filePath, patch, expectedVersion } = params as {
                   filePath: string;
                   patch: ComponentPatch;
+                  expectedVersion?: string;
                 };
 
-                const resolvedPath = path.isAbsolute(filePath)
-                  ? filePath
-                  : path.resolve(server.config.root, filePath);
+                const resolvedPath = resolveProjectFile(filePath);
+                if (!resolvedPath) {
+                  res.statusCode = 403;
+                  res.end(JSON.stringify({ error: 'path is outside the project root' }));
+                  return;
+                }
 
                 if (!fs.existsSync(resolvedPath)) {
                   res.statusCode = 404;
@@ -926,6 +951,12 @@ export function tokensafeUi(options: TokensafeUiPluginOptions = {}): Plugin {
                 }
 
                 const source = fs.readFileSync(resolvedPath, 'utf-8');
+                const version = crypto.createHash('sha256').update(source).digest('hex').slice(0, 16);
+                if (typeof expectedVersion === 'string' && expectedVersion && expectedVersion !== version) {
+                  res.statusCode = 409;
+                  res.end(JSON.stringify({ error: 'stale version: the file changed since it was read', version }));
+                  return;
+                }
                 const patchResult = patcher.applyPatch(source, patch);
 
                 if (!patchResult.success) {

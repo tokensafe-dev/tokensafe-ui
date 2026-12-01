@@ -436,16 +436,32 @@ ${options.extraFunctions || ''}
 
   if (typeof window.fetch === 'function') {
     var origFetch = window.fetch.bind(window);
+    // A query string can carry credentials (?token=, ?license=, signed URLs).
+    // Traces travel to the agent and into the dashboard, so only the path is kept.
+    var traceUrl = function (raw) {
+      var s = String(raw || '');
+      var cut = s.indexOf('?');
+      if (cut >= 0) s = s.slice(0, cut);
+      cut = s.indexOf('#');
+      if (cut >= 0) s = s.slice(0, cut);
+      if (s.indexOf('://') >= 0) {
+        try {
+          var parsed = new URL(s);
+          s = parsed.origin + parsed.pathname;
+        } catch (e) {}
+      }
+      return s.slice(0, 512);
+    };
     window.fetch = function (input, init) {
       var url = typeof input === 'string' ? input : (input && input.url) || '';
       if (shouldSkipUrl(url)) return origFetch(input, init);
       var method = ((init && init.method) || (input && input.method) || 'GET').toUpperCase();
       var t0 = performance.now();
       return origFetch(input, init).then(function (resp) {
-        pushTrace({ type: 'fetch', method: method, url: url, status: resp.status, ok: resp.ok, durationMs: Number((performance.now() - t0).toFixed(2)), route: window.location.pathname || '/', timestamp: Date.now() });
+        pushTrace({ type: 'fetch', method: method, url: traceUrl(url), status: resp.status, ok: resp.ok, durationMs: Number((performance.now() - t0).toFixed(2)), route: window.location.pathname || '/', timestamp: Date.now() });
         return resp;
       }, function (err) {
-        pushTrace({ type: 'fetch', method: method, url: url, status: 0, ok: false, error: err && err.message ? err.message : String(err), durationMs: Number((performance.now() - t0).toFixed(2)), route: window.location.pathname || '/', timestamp: Date.now() });
+        pushTrace({ type: 'fetch', method: method, url: traceUrl(url), status: 0, ok: false, error: err && err.message ? err.message : String(err), durationMs: Number((performance.now() - t0).toFixed(2)), route: window.location.pathname || '/', timestamp: Date.now() });
         throw err;
       });
     };
