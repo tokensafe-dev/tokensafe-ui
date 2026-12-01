@@ -293,7 +293,8 @@ ${options.extraFunctions || ''}
       var tag = el.tagName.toLowerCase();
       var label = (el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.getAttribute('title') || el.textContent || '').replace(/\\s+/g, ' ').trim().slice(0, 60);
       var value;
-      if (el instanceof HTMLInputElement) value = el.type === 'checkbox' || el.type === 'radio' ? el.checked : el.value;
+      // Never expose a password field's value to the agent (snapshot, L1 and traces).
+      if (el instanceof HTMLInputElement) value = el.type === 'checkbox' || el.type === 'radio' ? el.checked : (el.type === 'password' ? '[redacted]' : el.value);
       else if (el instanceof HTMLSelectElement || el instanceof HTMLTextAreaElement) value = el.value;
       items.push({
         id: id,
@@ -535,7 +536,7 @@ ${options.extraFunctions || ''}
 
       var beforeRoute = (window.location.pathname || '/') + (window.location.search || '');
       var beforeText = (el.textContent || '').trim().slice(0, 80);
-      var beforeValue = 'value' in el ? el.value : undefined;
+      var beforeValue = 'value' in el ? (el.type === 'password' ? '[redacted]' : el.value) : undefined;
       var beforeDisabled = Boolean(el.disabled || el.getAttribute('aria-disabled') === 'true');
       var beforeSurface = collectInteractiveSurface();
       var tActDom = performance.now();
@@ -558,7 +559,7 @@ ${options.extraFunctions || ''}
 
       var afterRoute = (window.location.pathname || '/') + (window.location.search || '');
       var afterText = (el.textContent || '').trim().slice(0, 80);
-      var afterValue = 'value' in el ? el.value : undefined;
+      var afterValue = 'value' in el ? (el.type === 'password' ? '[redacted]' : el.value) : undefined;
       var afterDisabled = Boolean(el.disabled || el.getAttribute('aria-disabled') === 'true');
       var afterSurface = collectInteractiveSurface();
       var diff = {};

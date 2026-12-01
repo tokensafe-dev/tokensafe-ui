@@ -555,4 +555,36 @@ export default function App() {
     });
   });
 
+  it('refuses a scoped edit whose mode is absent (revision v1.22)', async () => {
+    const controller = createReactOumvController({ rootDir: tmpDir });
+    const file = path.join(tmpDir, 'src', 'App.tsx');
+    const original = fs.readFileSync(file, 'utf-8');
+    const version = 'sha256:' + createHash('sha256').update(original).digest('hex');
+
+    const symbolEdit: any = (await controller.handleRpcPayload({
+      id: 'sym',
+      method: 'oumv/applyEdit',
+      params: { path: 'src/App.tsx', symbol: 'App', replacement: 'export default function App() { return null; }', expectedVersion: version },
+    })).body;
+    expect(symbolEdit.error?.code).toBe(-32602);
+    expect(symbolEdit.error?.data?.reason).toBe('mode_required_with_symbol');
+
+    const hunksEdit: any = (await controller.handleRpcPayload({
+      id: 'hunks',
+      method: 'oumv/applyEdit',
+      params: { path: 'src/App.tsx', hunks: [{ target: 'App', replacement: 'App2' }], expectedVersion: version },
+    })).body;
+    expect(hunksEdit.error?.code).toBe(-32602);
+    expect(hunksEdit.error?.data?.reason).toBe('mode_required_with_hunks');
+
+    const preview: any = (await controller.handleRpcPayload({
+      id: 'preview',
+      method: 'oumv/previewEdit',
+      params: { path: 'src/App.tsx', symbol: 'App', replacement: 'x', expectedVersion: version },
+    })).body;
+    expect(preview.error?.code).toBe(-32602);
+    expect(preview.error?.data?.reason).toBe('mode_required_with_symbol');
+    expect(fs.readFileSync(file, 'utf-8')).toBe(original);
+  });
+
 });

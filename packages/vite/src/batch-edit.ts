@@ -3,6 +3,8 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { applyPatchHunks, type PatchHunkInput } from './patch-hunks.js';
 
+const ERR_INVALID_PARAMS = -32602;
+
 /**
  * Multi-file atomic applyEdit (spec §4.3, wire 1.4.0 `mutate.multiFile`).
  *
@@ -104,6 +106,22 @@ export function applyEditBatch(options: BatchEditOptions): BatchEditOutcome {
     seen.add(relPath);
 
     const mode = String(raw.mode || 'replace').toLowerCase();
+    // Revision v1.22: a scoped field needs its mode. A batch item only carries
+    // hunks, so a hunks item without mode=patch is refused instead of replacing
+    // the whole file with the patch payload.
+    const rawMode = raw.mode === undefined || raw.mode === null ? '' : String(raw.mode).trim();
+    const scopedField = String((raw as any).symbol ?? '').trim()
+      ? 'symbol'
+      : Array.isArray(raw.hunks) && raw.hunks.length > 0
+        ? 'hunks'
+        : String((raw as any).renameTo ?? '').trim()
+          ? 'renameTo'
+          : '';
+    if (scopedField && (rawMode === '' || mode === 'replace')) {
+      return itemError(ERR_INVALID_PARAMS, `INVALID_PARAMS: mode is required when ${scopedField} is present`, {
+        reason: `mode_required_with_${scopedField === 'renameTo' ? 'rename_to' : scopedField}`,
+      });
+    }
     if (mode !== 'replace' && mode !== 'create' && mode !== 'patch') {
       return itemError(ERR_UNSUPPORTED, `UNSUPPORTED_CAPABILITY: batch mode ${JSON.stringify(mode)} is not available`, {
         reason: 'unsupported_batch_mode',

@@ -465,6 +465,20 @@ export function createVueAdapter(config: VueAdapterConfig = {}) {
       const inputPath = params.path || params.filePath || '';
       if (!inputPath) throw new VueProtocolError(ERR_INVALID_PARAMS, 'path is required');
       const mode = params.mode || 'replace';
+      const rawMode = params.mode === undefined || params.mode === null ? '' : String(params.mode).trim();
+      const scopedField = String(params.symbol ?? '').trim()
+        ? 'symbol'
+        : Array.isArray(params.hunks) && params.hunks.length > 0
+          ? 'hunks'
+          : String(params.renameTo ?? '').trim()
+            ? 'renameTo'
+            : '';
+      if (scopedField && (rawMode === '' || mode === 'replace')) {
+        throw new VueProtocolError(ERR_INVALID_PARAMS, `INVALID_PARAMS: mode is required when ${scopedField} is present`, {
+          reason: `mode_required_with_${scopedField === 'renameTo' ? 'rename_to' : scopedField}`,
+          path: inputPath,
+        });
+      }
 
       let resolved: string;
       try {

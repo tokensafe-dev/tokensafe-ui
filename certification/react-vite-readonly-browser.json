@@ -2,7 +2,7 @@
   "adapterName": "frontend/react",
   "framework": "react",
   "specVersion": "1.8.0",
-  "fixtureVersion": 22,
+  "fixtureVersion": 23,
   "total": 42,
   "passed": 42,
   "failed": 0,
@@ -238,13 +238,13 @@
       "status": "passed"
     }
   ],
-  "generatedAt": "2026-11-30T14:12:32.159Z",
+  "generatedAt": "2026-12-01T16:31:10.842Z",
   "environment": {
     "transport": "http",
     "profile": "frontend",
     "browser": "chrome (headless)",
     "discovery": "registry",
-    "node": "v24.14.0",
+    "node": "v22.16.0",
     "vite": "dev server via vite createServer",
     "readOnly": true,
     "note": "real browser tab connected with the §8.5 profile: the writing methods are absent and the read-only-* cases prove it"
