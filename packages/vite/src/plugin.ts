@@ -85,14 +85,15 @@ export interface TokensafeUiPluginOptions {
   /**
    * OUMV §12 session token. Defaults to `TOKENSAFE_OUMV_AUTH_TOKEN` (then
    * `OUMV_TOKEN`), which is how TokenSafe hands it over; without either a random
-   * token is generated and only published in the runtime descriptor.
+   * token is generated and published only in the local (0600) runtime descriptor.
    */
   sessionToken?: string;
   framework?: TokensafeFrameworkMode;
   /**
    * Refuse OUMV requests that do not carry the session token (401, -32007).
-   * Defaults to true when a token came from `sessionToken` or the environment,
-   * false for the generated one; an explicit value always wins.
+   * Defaults to true in every case, generated token included: the token is in
+   * the local descriptor an agent reads, never downloadable from the dev server.
+   * The page itself talks over HMR and never needs it. An explicit false wins.
    */
   requireAuth?: boolean;
   /**
@@ -171,8 +172,9 @@ export function tokensafeUi(options: TokensafeUiPluginOptions = {}): Plugin {
   const enableRpc = options.enableRpc !== false;
   const configuredToken = resolveOumvSessionToken(options.sessionToken);
   const sessionToken = configuredToken || crypto.randomBytes(16).toString('hex');
-  // A token someone handed us (code or env) is meant to be enforced.
-  const requireAuth = options.requireAuth ?? Boolean(configuredToken);
+  // Enforced by default even for the generated token: an unauthenticated OUMV
+  // surface on a dev server is exactly what a rebinding page is looking for.
+  const requireAuth = options.requireAuth ?? true;
   const readOnly = options.readOnly === true;
   let latestLiveSnapshot = 'view: empty\nelements: []';
   let resolvedMode: 'tokensafe-ui' | 'react' | 'vue' | 'solid' | 'angular' = resolveFrameworkMode(process.cwd(), options.framework);

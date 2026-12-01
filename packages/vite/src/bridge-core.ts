@@ -61,8 +61,17 @@ function hmrTransport(eventPrefix: string): string {
   };
   var bindCommands = function (handleObserveCommand, handleVerifyCommand) {
     if (!import.meta.hot) return;
-    import.meta.hot.on(EVENT_PREFIX + '-observe', handleObserveCommand);
-    import.meta.hot.on(EVENT_PREFIX + '-verify', handleVerifyCommand);
+    // §7.4: Vite HMR delivers an event to every open tab. A command names the
+    // tab that answered last, so the others stay passive instead of each running
+    // the verify action (and firing its click) themselves.
+    import.meta.hot.on(EVENT_PREFIX + '-observe', function (cmd) {
+      if (cmd && cmd.tabId && cmd.tabId !== TAB_ID) return;
+      handleObserveCommand(cmd);
+    });
+    import.meta.hot.on(EVENT_PREFIX + '-verify', function (cmd) {
+      if (cmd && cmd.tabId && cmd.tabId !== TAB_ID) return;
+      handleVerifyCommand(cmd);
+    });
   };
   var afterRegister = function () {};
 `;
@@ -126,6 +135,9 @@ function nextTransport(endpoint: string): string {
 
   var handleCommand = function (cmd) {
     if (!cmd || typeof cmd !== 'object') return;
+    // §7.4: a command names one tab. Without this every open tab executed the
+    // verify action (a click fired in all of them) and the first reply won.
+    if (cmd.tabId && cmd.tabId !== TAB_ID) return;
     if (cmd.kind === 'observe') handleObserveCommand(cmd);
     else if (cmd.kind === 'verify') handleVerifyCommand(cmd);
   };
@@ -208,6 +220,20 @@ export function buildBridgeClientCode(options: BridgeCoreOptions): string {
 if (typeof window !== 'undefined' && !window.${options.installFlag}) {
   window.${options.installFlag} = true;
 
+  // Stable per-tab identity: survives a reload (sessionStorage) and is sent with
+  // every snapshot so a command can target exactly the tab that answered.
+  var TAB_ID = (function () {
+    try {
+      var key = '__OUMV_TAB_ID__';
+      var existing = sessionStorage.getItem(key);
+      if (existing) return existing;
+      var created = Math.random().toString(36).slice(2) + Date.now().toString(36);
+      sessionStorage.setItem(key, created);
+      return created;
+    } catch (e) {
+      return Math.random().toString(36).slice(2) + Date.now().toString(36);
+    }
+  })();
   var MAX_TRACES = 128;
   var MAX_ERRORS = 50;
   var stores = new Map();
@@ -331,6 +357,7 @@ ${options.extraFunctions || ''}
     contracts.forEach(function (c) { contractList.push(c); });
     return {
       framework: FRAMEWORK,
+      tabId: TAB_ID,
       route: (window.location.pathname || '/') + (window.location.search || ''),
       title: document.title || '',
       elementCount: root ? root.querySelectorAll('*').length : 0,

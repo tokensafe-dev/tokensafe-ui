@@ -562,6 +562,13 @@ export function createVueOumvController(options: VueRpcOptions) {
   const isBrowserConnected = () =>
     Boolean(latestSnapshot) || (lastClientSeenAt > 0 && Date.now() - lastClientSeenAt < 60_000);
 
+  // §7.4: commands name the tab that answered last, so the other open tabs
+  // stay passive (each used to execute the verify action itself).
+  const targetTabId = () => {
+    const id = (latestSnapshot as Record<string, any> | null)?.tabId;
+    return typeof id === 'string' && id ? id : undefined;
+  };
+
   const requestFreshBrowserObserve = async (timeoutMs = 800): Promise<void> => {
     if (!server || !isBrowserConnected()) return;
     const requestId = crypto.randomUUID();
@@ -571,7 +578,7 @@ export function createVueOumvController(options: VueRpcOptions) {
         resolve();
       }, timeoutMs);
       pendingObserve.set(requestId, { resolve: () => resolve(), timer });
-      server.ws.send('oumv:vue-observe', { requestId });
+      server.ws.send('oumv:vue-observe', { requestId, ...(targetTabId() ? { tabId: targetTabId() } : {}) });
     });
   };
 
@@ -590,7 +597,13 @@ export function createVueOumvController(options: VueRpcOptions) {
         resolve({ status: 'failed', errorCode: ERR_RUNTIME_UNAVAILABLE, error: 'Timed out waiting for live browser verification response.' });
       }, timeoutMs);
       pendingVerify.set(requestId, { resolve, timer });
-      server.ws.send('oumv:vue-verify', { requestId, target, action, payload });
+      server.ws.send('oumv:vue-verify', {
+        requestId,
+        target,
+        action,
+        payload,
+        ...(targetTabId() ? { tabId: targetTabId() } : {}),
+      });
     });
   };
 

@@ -34,8 +34,10 @@ export interface OumvRequestGuardOptions {
 
 export interface OumvGuardDecision {
   allowed: boolean;
-  /** Why the request was refused (for logs and the 403 body). */
+  /** Why the request was refused (for logs and the 403 message). */
   reason?: string;
+  /** Spec §2.2 (v1.21) `data.reason` token for the 403 envelope. */
+  code?: 'origin_not_allowed' | 'host_not_allowed';
   /** Set for an accepted cross-origin request: reflect it in `Access-Control-Allow-Origin`. */
   corsOrigin?: string;
 }
@@ -132,20 +134,20 @@ export function createOumvRequestGuard(options: OumvRequestGuardOptions = {}): O
     const hostHeader = headerValue(headers, 'host');
     const host = hostHeader !== undefined ? parseHostHeader(hostHeader) : null;
     if (hostHeader !== undefined && !host) {
-      return { allowed: false, reason: 'malformed Host header' };
+      return { allowed: false, reason: 'malformed Host header', code: 'host_not_allowed' };
     }
 
     let corsOrigin: string | undefined;
     const originHeader = headerValue(headers, 'origin');
     if (originHeader !== undefined) {
       if (originHeader.trim().toLowerCase() === 'null') {
-        return { allowed: false, reason: 'opaque Origin (null) is not allowed' };
+        return { allowed: false, reason: 'opaque Origin (null) is not allowed', code: 'origin_not_allowed' };
       }
       let url: URL;
       try {
         url = new URL(originHeader.trim());
       } catch {
-        return { allowed: false, reason: 'malformed Origin header' };
+        return { allowed: false, reason: 'malformed Origin header', code: 'origin_not_allowed' };
       }
       const origin = url.origin.toLowerCase();
       const isHttp = url.protocol === 'http:' || url.protocol === 'https:';
@@ -156,7 +158,7 @@ export function createOumvRequestGuard(options: OumvRequestGuardOptions = {}): O
         } else if (allowedOrigins.has(origin)) {
           corsOrigin = url.origin;
         } else {
-          return { allowed: false, reason: `Origin ${url.origin} is not allowed` };
+          return { allowed: false, reason: `Origin ${url.origin} is not allowed`, code: 'origin_not_allowed' };
         }
       }
     }
@@ -165,7 +167,7 @@ export function createOumvRequestGuard(options: OumvRequestGuardOptions = {}): O
     // A request without Host is not from a browser (every browser sends it).
     if (!requireAuth && host) {
       const ok = isLoopbackHostname(host.hostname) || allowedHosts.some((entry) => hostMatches(host.hostname, entry));
-      if (!ok) return { allowed: false, reason: `Host ${host.hostname} is not allowed` };
+      if (!ok) return { allowed: false, reason: `Host ${host.hostname} is not allowed`, code: 'host_not_allowed' };
     }
 
     return corsOrigin ? { allowed: true, corsOrigin } : { allowed: true };
@@ -184,7 +186,11 @@ export function oumvForbiddenBody(decision: OumvGuardDecision): string {
   return JSON.stringify({
     jsonrpc: '2.0',
     id: null,
-    error: { code: -32007, message: `PERMISSION_DENIED: ${decision.reason ?? 'cross-site request refused'}` },
+    error: {
+      code: -32007,
+      message: `PERMISSION_DENIED: ${decision.reason ?? 'cross-site request refused'}`,
+      data: { reason: decision.code ?? 'origin_not_allowed' },
+    },
   });
 }
 

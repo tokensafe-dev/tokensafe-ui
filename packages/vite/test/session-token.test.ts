@@ -158,11 +158,19 @@ describe('tokensafe plugin session token from the environment', () => {
     expect(readDescriptor().frontend.sessionToken).toBe('env-token');
   });
 
-  it('keeps the old default without any token: tokenless loopback calls are served', async () => {
+  it('requires the generated token too: tokenless loopback calls are refused', async () => {
     const rpc = mount(tokensafeReact()).get('/__oumv/rpc')!;
-    expect((await callHttp(rpc, { body: HANDSHAKE })).statusCode).toBe(200);
+    // P0/D3: a generated token that is not required is not a token. The local
+    // descriptor is the only handoff; the dev server never serves it over HTTP.
+    expect((await callHttp(rpc, { body: HANDSHAKE })).statusCode).toBe(401);
     httpServer.emit('listening');
-    expect(readDescriptor().frontend.sessionToken).toMatch(/^[0-9a-f]{32}$/);
+    const generated = readDescriptor().frontend.sessionToken;
+    expect(generated).toMatch(/^[0-9a-f]{32}$/);
+    const ok = await callHttp(rpc, {
+      headers: { 'x-oumv-session-token': generated },
+      body: HANDSHAKE,
+    });
+    expect(ok.statusCode).toBe(200);
   });
 
   it('keeps the in-page bridge working over HMR while the RPC endpoint is token-protected', async () => {
