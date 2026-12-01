@@ -20,6 +20,9 @@ export interface ZeroFootprintViteOptions {
    * from the license tier through TOKENSAFE_OUMV_READ_ONLY.
    */
   readOnly?: boolean;
+  /** Forwarded to the plugin's cross-site guard (see `TokensafeUiPluginOptions`). */
+  allowedOrigins?: string[];
+  allowedHosts?: string[];
   log?: boolean;
 }
 
@@ -81,6 +84,8 @@ export async function startZeroFootprintViteServer(
     sessionToken: options.sessionToken,
     framework: options.framework ?? 'react',
     ...(options.readOnly ? { readOnly: true } : {}),
+    ...(options.allowedOrigins ? { allowedOrigins: options.allowedOrigins } : {}),
+    ...(options.allowedHosts ? { allowedHosts: options.allowedHosts } : {}),
   });
 
   const serverConfig: InlineConfig['server'] = {};

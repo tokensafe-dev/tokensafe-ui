@@ -42,7 +42,13 @@ export interface TokenSafeResponse {
   on(event: string, listener: (...args: any[]) => void): unknown;
 }
 import { BridgeBroker } from '@tokensafe-ui/core';
-import { getAngularBridgeClientCode, createAngularOumvController } from '@tokensafe-ui/vite';
+import {
+  getAngularBridgeClientCode,
+  createAngularOumvController,
+  createOumvRequestGuard,
+  rejectOumvHttp,
+  OUMV_CORS_ALLOW_HEADERS,
+} from '@tokensafe-ui/vite';
 import type { BridgeChannel } from '@tokensafe-ui/vite';
 
 export const BRIDGE_SCRIPT_PATH = '/@oumv/angular-bridge.js';
@@ -91,6 +97,10 @@ export interface BridgeMiddlewareOptions {
   rootDir: string;
   /** Injectable for tests; defaults to a real controller bound to `channel`. */
   createController?: (rootDir: string, channel: BridgeChannel) => { handleRpcPayload: (payload: unknown) => Promise<unknown> };
+  /** Extra cross-origin pages allowed on the RPC endpoint (exact match); also `OUMV_ALLOWED_ORIGINS`. */
+  allowedOrigins?: string[];
+  /** Extra non-loopback Host names (DNS-rebinding guard); also `OUMV_ALLOWED_HOSTS`. */
+  allowedHosts?: string[];
 }
 
 export interface BridgeMiddleware {
@@ -141,6 +151,12 @@ export function createBridgeMiddleware(options: BridgeMiddlewareOptions): Bridge
       options.rootDir,
       channel
     );
+  // The Angular bridge has no session token: Origin and Host are always checked.
+  const guard = createOumvRequestGuard({
+    allowedOrigins: options.allowedOrigins,
+    allowedHosts: options.allowedHosts,
+    requireAuth: false,
+  });
 
   const middleware = ((req: TokenSafeRequest, res: TokenSafeResponse, next: (err?: unknown) => void) => {
     const rawUrl = String(req.url || '');
@@ -165,6 +181,26 @@ export function createBridgeMiddleware(options: BridgeMiddlewareOptions): Bridge
 
     if (pathname !== BRIDGE_RPC_PATH) {
       next();
+      return;
+    }
+
+    const decision = guard.check(req);
+    if (!decision.allowed) {
+      rejectOumvHttp(res, decision);
+      return;
+    }
+    const cors = guard.corsHeaders(decision);
+    if (Object.keys(cors).length > 0) {
+      // Every answer below goes through writeHead: carry the reflected origin on all of them.
+      const writeHead = res.writeHead.bind(res);
+      res.writeHead = (status: number, headers?: Record<string, string>) => writeHead(status, { ...(headers ?? {}), ...cors });
+    }
+    if ((req.method || 'GET').toUpperCase() === 'OPTIONS') {
+      res.writeHead(204, {
+        'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+        'Access-Control-Allow-Headers': OUMV_CORS_ALLOW_HEADERS,
+      });
+      res.end();
       return;
     }
 
@@ -407,9 +443,12 @@ export async function* devServerBuilder(options: unknown, context: any): AsyncIt
     throw new Error(`@angular/build at ${builderPath} does not export execute(); the private API moved.`);
   }
 
+  // `ng serve --allowed-hosts` widens the OUMV Host allowlist the same way.
+  const ngAllowedHosts = (options as { allowedHosts?: unknown } | null)?.allowedHosts;
   const middleware = createBridgeMiddleware({
     rootDir,
     clientCode: getAngularBridgeClientCode({ transport: 'http', endpoint: BRIDGE_RPC_PATH }),
+    ...(Array.isArray(ngAllowedHosts) ? { allowedHosts: ngAllowedHosts.map(String) } : {}),
   });
 
   yield* official.execute(options, context, {

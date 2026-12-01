@@ -15,3 +15,4 @@ export * from './angular-rpc.js';
 export * from './angular-scan.js';
 export * from './runtime-store.js';
 export * from './zero-footprint.js';
+export * from './request-guard.js';

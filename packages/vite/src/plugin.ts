@@ -43,8 +43,39 @@ import {
   clearWorkspaceRuntimeDescriptor,
   writeWorkspaceRuntimeDescriptor,
 } from './runtime-store.js';
+import {
+  OUMV_CORS_ALLOW_HEADERS,
+  createOumvRequestGuard,
+  rejectOumvHttp,
+  type OumvRequestGuard,
+} from './request-guard.js';
 
 const SERVER_ATTACHED_SYM = Symbol.for('tokensafe.oumv.attached');
+
+/**
+ * Origin/Host gate for an OUMV HTTP endpoint. Answers a refused request (403,
+ * no CORS headers) and an OPTIONS preflight itself; returns true when the
+ * handler should continue. Accepted cross-origin requests get their origin
+ * reflected (never `*`).
+ */
+function admitOumvHttp(guard: OumvRequestGuard, req: any, res: any): boolean {
+  const decision = guard.check(req);
+  if (!decision.allowed) {
+    rejectOumvHttp(res, decision);
+    return false;
+  }
+  for (const [name, value] of Object.entries(guard.corsHeaders(decision))) {
+    res.setHeader(name, value);
+  }
+  if (req.method === 'OPTIONS') {
+    res.statusCode = 204;
+    res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', OUMV_CORS_ALLOW_HEADERS);
+    res.end();
+    return false;
+  }
+  return true;
+}
 
 export type TokensafeFrameworkMode = 'auto' | 'tokensafe-ui' | 'react' | 'vue' | 'solid' | 'angular';
 
@@ -53,6 +84,20 @@ export interface TokensafeUiPluginOptions {
   sessionToken?: string;
   framework?: TokensafeFrameworkMode;
   requireAuth?: boolean;
+  /**
+   * Cross-origin pages allowed to call the OUMV endpoints, matched exactly
+   * (`https://app.example.com`). Loopback origins and the dev server's own
+   * origin are always accepted. Also read from `OUMV_ALLOWED_ORIGINS`
+   * (comma-separated).
+   */
+  allowedOrigins?: string[];
+  /**
+   * Non-loopback Host names the OUMV endpoints answer when no token is
+   * required (DNS-rebinding guard); `.example.com` covers subdomains. Vite's
+   * `server.allowedHosts` array is honoured too. Also read from
+   * `OUMV_ALLOWED_HOSTS` (comma-separated).
+   */
+  allowedHosts?: string[];
   /**
    * OUMV §8.5 read-only deployment: the mutating methods (`applyEdit`,
    * `previewEdit`, `verify`, `build`, `mutate`) are not registered and answer
@@ -210,6 +255,19 @@ export function tokensafeUi(options: TokensafeUiPluginOptions = {}): Plugin {
       const rootDir = server.config?.root || process.cwd();
       resolvedMode = resolveFrameworkMode(rootDir, options.framework);
 
+      // Cross-site guard: Origin always, Host unless the token is enforced.
+      const viteAllowedHosts = (server.config?.server as any)?.allowedHosts;
+      const guardAllowedHosts = [
+        ...(options.allowedHosts ?? []),
+        ...(Array.isArray(viteAllowedHosts) ? viteAllowedHosts.map(String) : []),
+      ];
+      const createGuard = (requireAuth: boolean) =>
+        createOumvRequestGuard({
+          allowedOrigins: options.allowedOrigins,
+          allowedHosts: guardAllowedHosts,
+          requireAuth,
+        });
+
       if (
         resolvedMode === 'react' ||
         resolvedMode === 'vue' ||
@@ -276,14 +334,10 @@ export function tokensafeUi(options: TokensafeUiPluginOptions = {}): Plugin {
           );
         };
 
+        const guard = createGuard(options.requireAuth === true);
+
         const handleReactRpc = async (req: any, res: any) => {
-          if (req.method === 'OPTIONS') {
-            res.statusCode = 204;
-            res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
-            res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-OUMV-Session-Token');
-            res.end();
-            return;
-          }
+          if (!admitOumvHttp(guard, req, res)) return;
           if (req.method !== 'POST') {
             res.statusCode = 405;
             res.setHeader('Content-Type', 'application/json');
@@ -415,6 +469,7 @@ export function tokensafeUi(options: TokensafeUiPluginOptions = {}): Plugin {
           ssePaths: ['/__oumv/events', '/__tokensafe_ui/events', '/__agent_dom/events'],
           wsPaths: ['/__oumv/rpc', '/__tokensafe_ui/rpc', '/__agent_dom/rpc'],
           authorize: isAuthorized,
+          guard,
           getTracesSince: (seq: number) => controller.getTracesSince(seq) as any,
           getEventsSince: (controller as any).getEventsSince,
           handleRpcPayload: controller.handleRpcPayload,
@@ -468,8 +523,13 @@ export function tokensafeUi(options: TokensafeUiPluginOptions = {}): Plugin {
       server.ws.on('tokensafe-ui:snapshot', handleSnapshot);
       server.ws.on('agent-dom:snapshot', handleSnapshot);
 
+      // The native bridge never checks the session token, so the Host check
+      // always applies here (requireAuth does not protect this branch).
+      const nativeGuard = createGuard(false);
+
       // JSON-RPC / HTTP Bridge endpoint for AI agents
       const handleRpc = async (req: any, res: any) => {
+        if (!admitOumvHttp(nativeGuard, req, res)) return;
         const [core, patcher] = await Promise.all([loadNativeCore(), loadNativePatcher()]);
         if (req.method !== 'POST') {
           res.statusCode = 405;

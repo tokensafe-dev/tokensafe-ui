@@ -11,6 +11,13 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Duplex } from 'node:stream';
 import { createHash } from 'node:crypto';
 import type { OumvStreamTrace } from '@tokensafe-ui/oumv/contracts';
+import {
+  OUMV_CORS_ALLOW_HEADERS,
+  createOumvRequestGuard,
+  rejectOumvHttp,
+  rejectOumvUpgrade,
+  type OumvRequestGuard,
+} from './request-guard.js';
 
 /** Minimal `http.Server` surface needed for the WS upgrade listener. */
 export interface UpgradeHost {
@@ -29,6 +36,11 @@ export interface StreamTransportOptions {
   wsPaths: string[];
   /** True when the request may use the runtime (same token check as HTTP). */
   authorize: (req: IncomingMessage) => boolean;
+  /**
+   * Origin / Host guard (same instance as the HTTP endpoint). Defaults to the
+   * strict loopback-only guard so a caller cannot forget it.
+   */
+  guard?: OumvRequestGuard;
   /** Traces newer than the cursor (monotonic `seq`). */
   getTracesSince: (seq: number) => OumvStreamTrace[];
   /** Trace + state events in one monotonic id space (canonical when present). */
@@ -191,8 +203,28 @@ export function attachStreamTransports(options: StreamTransportOptions): () => v
   const maxBufferedBytes = options.maxBufferedBytes ?? 1_000_000;
   const peers: WebSocketPeer[] = [];
   const cursors = new Map<WebSocketPeer, number>();
+  const guard = options.guard ?? createOumvRequestGuard();
 
   const sseHandler = (req: IncomingMessage, res: ServerResponse) => {
+    const decision = guard.check(req);
+    if (!decision.allowed) {
+      rejectOumvHttp(res, decision);
+      return;
+    }
+    const cors = guard.corsHeaders(decision);
+    if (req.method === 'OPTIONS') {
+      res.writeHead(204, {
+        ...cors,
+        ...(decision.corsOrigin
+          ? {
+              'Access-Control-Allow-Methods': 'GET, OPTIONS',
+              'Access-Control-Allow-Headers': OUMV_CORS_ALLOW_HEADERS,
+            }
+          : {}),
+      });
+      res.end();
+      return;
+    }
     if (req.method !== 'GET') {
       res.statusCode = 405;
       res.setHeader('Content-Type', 'application/json');
@@ -213,6 +245,7 @@ export function attachStreamTransports(options: StreamTransportOptions): () => v
     }
 
     res.writeHead(200, {
+      ...cors,
       'Content-Type': 'text/event-stream',
       'Cache-Control': 'no-cache',
       Connection: 'keep-alive',
@@ -272,6 +305,12 @@ export function attachStreamTransports(options: StreamTransportOptions): () => v
   const handleUpgrade = (req: IncomingMessage, socket: Duplex) => {
     const pathname = String(req.url || '').split('?')[0];
     if (!options.wsPaths.includes(pathname)) return; // Vite HMR owns the rest.
+    // Browsers apply no CORS to WebSockets: Origin/Host are checked first and a
+    // refused upgrade is closed before any 101 is written.
+    if (!guard.check(req).allowed) {
+      rejectOumvUpgrade(socket);
+      return;
+    }
     if (!options.authorize(req)) {
       socket.write('HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n');
       socket.destroy();
