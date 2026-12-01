@@ -415,6 +415,18 @@ describe('@tokensafe-ui/vite - Vue OUMV support (wire 1.6.0)', () => {
     expect(Array.isArray(l4.body.result.data.traces)).toBe(true);
   });
 
+  it('refuses a scoped edit whose mode is absent (revision v1.22)', async () => {
+    const server = makeFakeServer();
+    const controller = createVueOumvController({ rootDir: tmpDir, server: server as any });
+    const body: any = (await controller.handleRpcPayload({
+      id: 'sym',
+      method: 'oumv/applyEdit',
+      params: { path: 'src/App.vue', symbol: 'App', replacement: '<template />', expectedVersion: 'sha256:' + '0'.repeat(64) },
+    })).body;
+    expect(body.error?.code).toBe(-32602);
+    expect(body.error?.data?.reason).toBe('mode_required_with_symbol');
+  });
+
   it('answers batch payloads with one response per request', async () => {
     const server = makeFakeServer();
     const controller = createVueOumvController({ rootDir: tmpDir, server: server as any });

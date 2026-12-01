@@ -124,18 +124,29 @@ function readBody(req: TokenSafeRequest, limitBytes = 4 * 1024 * 1024): Promise<
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
     let size = 0;
+    let tooLarge = false;
     req.on('data', (chunk: Buffer) => {
       size += chunk.length;
+      if (tooLarge) return; // drain the rest so the client finishes sending
       if (size > limitBytes) {
-        const error: any = new Error(`request body exceeds ${limitBytes} bytes`);
-        error.code = 'E_BODY_TOO_LARGE';
-        reject(error);
-        req.pause();
+        // Rejecting mid-upload closed the socket before the 413 could be read
+        // (the conformance probe saw a reset, not a status). Discard the body
+        // and answer once the request ends.
+        tooLarge = true;
+        chunks.length = 0;
         return;
       }
       chunks.push(chunk);
     });
-    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf-8')));
+    req.on('end', () => {
+      if (tooLarge) {
+        const error: any = new Error(`request body exceeds ${limitBytes} bytes`);
+        error.code = 'E_BODY_TOO_LARGE';
+        reject(error);
+        return;
+      }
+      resolve(Buffer.concat(chunks).toString('utf-8'));
+    });
     req.on('error', reject);
   });
 }
@@ -389,13 +400,9 @@ export function createBridgeMiddleware(options: BridgeMiddlewareOptions): Bridge
           // (observed as a "fetch failed" on the following batched probe).
           res.writeHead(413, { 'content-type': 'application/json', connection: 'close' });
           res.end(JSON.stringify({ error: error instanceof Error ? error.message : String(error) }));
-          setImmediate(() => {
-            try {
-              req.destroy();
-            } catch {
-              /* already closed */
-            }
-          });
+          // Do not destroy the request here: destroying it before the response is
+          // flushed made the client see a socket error instead of the 413.
+          // `Connection: close` already retires the socket after the answer.
           return;
         }
         sendJson(res, 400, { error: error instanceof Error ? error.message : String(error) });

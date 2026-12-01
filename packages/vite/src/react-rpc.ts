@@ -6,6 +6,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 import * as parser from '@babel/parser';
+import { buildCommandAllowed } from './build-allowlist.js';
 // Static discovery + contracts are solid-free entry points: importing the oumv
 // index here would evaluate the native runtime for a React-only project.
 import {
@@ -1917,6 +1918,20 @@ function workspaceDigest(rootDir: string): string {
         for (const item of editItems) {
           const relPath = String(item?.path || item?.filePath || '');
           const mode = String(item?.mode || 'replace').toLowerCase();
+          const rawMode = item?.mode === undefined || item?.mode === null ? '' : String(item.mode).trim();
+          const scopedField = String(item?.symbol ?? '').trim()
+            ? 'symbol'
+            : Array.isArray(item?.hunks) && item.hunks.length > 0
+              ? 'hunks'
+              : String(item?.renameTo ?? '').trim()
+                ? 'renameTo'
+                : '';
+          if (scopedField && (rawMode === '' || mode === 'replace')) {
+            return rpcError(id, ERR_INVALID_PARAMS, `INVALID_PARAMS: mode is required when ${scopedField} is present`, {
+              reason: `mode_required_with_${scopedField === 'renameTo' ? 'rename_to' : scopedField}`,
+              path: relPath,
+            });
+          }
           const expectedVersion = item?.expectedVersion;
           const replacement = item?.replacement ?? item?.source ?? '';
           if (!relPath) {
@@ -2090,6 +2105,12 @@ function workspaceDigest(rootDir: string): string {
         const outDir = path.join(os.tmpdir(), `oumv-build-${process.pid}-${Date.now()}`);
         // §14.3: a client-supplied command wins; without one, run the project build.
         const requested = typeof params?.command === 'string' ? params.command.trim() : '';
+        if (requested && !buildCommandAllowed(rootDir, requested)) {
+          return rpcError(id, ERR_SECURITY, `SECURITY_VIOLATION: build command is not allowlisted: ${requested}`, {
+            reason: 'build_command_not_allowed',
+            command: requested,
+          });
+        }
         const command = requested
           ? requested
           : fs.existsSync(viteBin)
@@ -2202,6 +2223,20 @@ function workspaceDigest(rootDir: string): string {
         const newSource = params?.replacement ?? params?.source;
         const expectedVersion = params?.expectedVersion;
         const mode = String(params?.mode || 'replace').toLowerCase();
+        const rawMode = params?.mode === undefined || params?.mode === null ? '' : String(params.mode).trim();
+        const scopedField = String(params?.symbol ?? '').trim()
+          ? 'symbol'
+          : Array.isArray(params?.hunks) && params.hunks.length > 0
+            ? 'hunks'
+            : String(params?.renameTo ?? '').trim()
+              ? 'renameTo'
+              : '';
+        if (scopedField && (rawMode === '' || mode === 'replace')) {
+          return rpcError(id, ERR_INVALID_PARAMS, `INVALID_PARAMS: mode is required when ${scopedField} is present`, {
+            reason: `mode_required_with_${scopedField === 'renameTo' ? 'rename_to' : scopedField}`,
+            path: relPath,
+          });
+        }
 
         if (!relPath) {
           return rpcError(id, ERR_INVALID_PARAMS, 'path is required');
