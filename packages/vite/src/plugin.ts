@@ -707,6 +707,7 @@ export function tokensafeUi(options: TokensafeUiPluginOptions = {}): Plugin {
                     id: payload.id ?? 1,
                     result: {
                       protocolVersion: '1.8.0',
+                      negotiatedVersion: String((payload.params && payload.params.protocolVersion) || '1.8.0'),
                       profile: 'frontend',
                       runtimeInfo: {
                         name: 'tokensafe-ui',

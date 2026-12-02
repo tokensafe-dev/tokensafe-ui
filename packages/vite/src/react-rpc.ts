@@ -1120,6 +1120,7 @@ function workspaceDigest(rootDir: string): string {
         }
         return rpcSuccess(id, {
           protocolVersion: '1.8.0',
+          negotiatedVersion: requestedVersion || '1.8.0',
           profile: 'frontend',
           sessionId,
           ttlSeconds: grantedTtl,
