@@ -2,9 +2,9 @@
   "adapterName": "frontend/solid",
   "framework": "solid",
   "specVersion": "1.8.0",
-  "fixtureVersion": 26,
-  "total": 79,
-  "passed": 79,
+  "fixtureVersion": 27,
+  "total": 82,
+  "passed": 82,
   "failed": 0,
   "skipped": 0,
   "attainedLevel": 3,
@@ -344,6 +344,16 @@
       "status": "passed"
     },
     {
+      "id": "apply-edit-batch-over-16-rejected",
+      "level": 2,
+      "status": "passed"
+    },
+    {
+      "id": "apply-edit-patch-target-not-unique",
+      "level": 2,
+      "status": "passed"
+    },
+    {
       "id": "discovery-descriptor-registers-frontend",
       "level": 1,
       "status": "passed"
@@ -409,6 +419,11 @@
       "status": "passed"
     },
     {
+      "id": "disconnected-session-is-rejected",
+      "level": 1,
+      "status": "passed"
+    },
+    {
       "id": "browser-observe-l1-lists-elements",
       "level": 2,
       "status": "passed"
@@ -424,7 +439,7 @@
       "status": "passed"
     }
   ],
-  "generatedAt": "2026-12-02T09:23:09.812Z",
+  "generatedAt": "2026-12-02T09:53:01.581Z",
   "environment": {
     "transport": "http",
     "profile": "frontend",
