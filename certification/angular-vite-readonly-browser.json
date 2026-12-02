@@ -249,7 +249,7 @@
       "status": "passed"
     }
   ],
-  "generatedAt": "2026-12-02T12:02:59.659Z",
+  "generatedAt": "2026-12-02T12:45:35.146Z",
   "environment": {
     "transport": "http",
     "profile": "frontend",
@@ -257,6 +257,8 @@
     "discovery": "registry",
     "node": "v22.16.0",
     "vite": "dev server via vite createServer",
+    "angular": "22.3.0",
+    "changeDetection": "zoneless",
     "readOnly": true,
     "note": "real browser tab connected with the §8.5 profile: the writing methods are absent and the read-only-* cases prove it"
   }

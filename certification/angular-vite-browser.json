@@ -439,7 +439,7 @@
       "status": "passed"
     }
   ],
-  "generatedAt": "2026-12-02T12:02:55.058Z",
+  "generatedAt": "2026-12-02T12:45:17.261Z",
   "environment": {
     "transport": "http",
     "profile": "frontend",
@@ -447,6 +447,8 @@
     "discovery": "registry",
     "node": "v22.16.0",
     "vite": "dev server via vite createServer",
+    "angular": "22.3.0",
+    "changeDetection": "zoneless",
     "note": "real browser tab connected: window.ng discovery, verify dispatches synthetic events and L4 traces come from the bridge"
   }
 }

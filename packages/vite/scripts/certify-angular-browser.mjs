@@ -28,6 +28,7 @@ const arg = (name, fallback) => {
 };
 
 const root = fs.existsSync(arg('--root', '')) ? fs.realpathSync(path.resolve(arg('--root', ''))) : path.resolve(arg('--root', ''));
+const angularVersion = JSON.parse(fs.readFileSync(path.join(root, 'node_modules', '@angular', 'core', 'package.json'), 'utf-8')).version;
 const reportPath = path.resolve(arg('--report', 'certification/angular-vite-browser.json'));
 const certifyPath = path.resolve(arg('--certify', '../agent-oumv/packages/conformance/dist/cli/certify.js'));
 const fixturesPath = path.resolve(
@@ -217,6 +218,8 @@ try {
       transport: 'http',
       browser: `${browserChannel} (headless)`,
       vite: server.config?.plugins?.length ? 'dev server via vite createServer' : 'unknown',
+      angular: angularVersion,
+      changeDetection: 'zoneless',
       ...(readOnly ? { readOnly: true } : {}),
       note: readOnly
         ? 'real browser tab connected with the §8.5 profile: the writing methods are absent and the read-only-* cases prove it'
