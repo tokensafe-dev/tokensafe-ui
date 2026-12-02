@@ -371,6 +371,9 @@ export function validateVueSource(filePath: string, source: string): void {
   }
 }
 
+/* §12: credential names every OUMV runtime refuses, even inside the workspace. */
+const SENSITIVE_FILE = /(^|[\\/])(\.env(\..*)?|id_rsa|id_ed25519|\.npmrc|\.pypirc|credentials\.json|secrets\.ya?ml)$/i;
+
 function validateProjectPath(inputPath: string, projectRoot: string): string {
   let canonicalRoot = path.resolve(projectRoot);
   try {
@@ -385,6 +388,9 @@ function validateProjectPath(inputPath: string, projectRoot: string): string {
     throw new Error(
       `Security Violation: Path traversal blocked. Target '${inputPath}' escapes workspace root '${projectRoot}'.`
     );
+  }
+  if (SENSITIVE_FILE.test(resolved)) {
+    throw new Error(`SECURITY_VIOLATION: access to a credential file is blocked: '${inputPath}'.`);
   }
   return resolved;
 }

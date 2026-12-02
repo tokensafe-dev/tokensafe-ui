@@ -435,6 +435,9 @@ function extractSymbolRange(source: string, symbolName: string): { source: strin
   return null;
 }
 
+/* §12: credential names every OUMV runtime refuses, even inside the workspace. */
+const SENSITIVE_FILE = /(^|[\\/])(\.env(\..*)?|id_rsa|id_ed25519|\.npmrc|\.pypirc|credentials\.json|secrets\.ya?ml)$/i;
+
 /**
  * Realpath jail for every file operation the controller performs. Same semantics
  * as the MCP guard, kept local on purpose: importing the MCP bundle just to resolve
@@ -456,6 +459,9 @@ function validateProjectPath(inputPath: string, projectRoot: string): string {
     throw new Error(
       `Security Violation: Path traversal blocked. Target '${inputPath}' escapes workspace root '${projectRoot}'.`
     );
+  }
+  if (SENSITIVE_FILE.test(resolved)) {
+    throw new Error(`SECURITY_VIOLATION: access to a credential file is blocked: '${inputPath}'.`);
   }
   return resolved;
 }

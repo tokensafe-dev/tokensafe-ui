@@ -2,6 +2,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 /**
+ * The credential set every OUMV runtime refuses to read or write: a `.env`, a
+ * private key or a registry credential is never agent-visible source, even
+ * inside the workspace (spec §12).
+ */
+const SENSITIVE_FILE = /(^|[\\/])(\.env(\..*)?|id_rsa|id_ed25519|\.npmrc|\.pypirc|credentials\.json|secrets\.ya?ml)$/i;
+
+/**
  * Workspace Boundary Guard with Canonical Symlink Resolution.
  * Ensures all file operations remain strictly confined within the project workspace,
  * blocking directory traversal and symlink escapes.
@@ -28,6 +35,12 @@ export function validateWorkspacePath(inputPath: string, projectRoot: string): s
   if (resolvedTarget !== canonicalRoot && !resolvedTarget.startsWith(rootWithSep)) {
     throw new Error(
       `Security Violation: Path traversal blocked. Target '${inputPath}' escapes workspace root '${projectRoot}'.`
+    );
+  }
+
+  if (SENSITIVE_FILE.test(resolvedTarget)) {
+    throw new Error(
+      `SECURITY_VIOLATION: access to a credential file is blocked: '${inputPath}'.`
     );
   }
 

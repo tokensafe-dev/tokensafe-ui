@@ -25,6 +25,12 @@ describe('MCP Security Guard', () => {
     }).toThrow('Security Violation: Path traversal blocked');
   });
 
+  it('refuses credential files even inside the workspace (§12)', () => {
+    for (const name of ['.env', '.env.local', 'id_rsa', 'id_ed25519', '.npmrc', '.pypirc', 'credentials.json', 'secrets.yaml']) {
+      expect(() => validateWorkspacePath(name, root), name).toThrow('access to a credential file is blocked');
+    }
+  });
+
   it('detects and intercepts hardcoded private keys', () => {
     const code = ['const key = "', '-----BEGIN PRIVATE KEY-----', '\\nMII...'].join('');
     const check = checkSecretLeak(code);
