@@ -86,10 +86,10 @@ describe('@tokensafe-ui/vite - OUMV wire 1.7.0', () => {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
-  it('serves protocolVersion 1.9.0 and accepts every 1.x minor up to 9', async () => {
+  it('serves protocolVersion 1.10.0 and accepts every 1.x minor up to 10', async () => {
     const controller = createReactOumvController({ rootDir: tmpDir });
     const served = await controller.handleRpcPayload({ id: 1, method: 'oumv/handshake' });
-    expect(served.body.result.protocolVersion).toBe('1.9.0');
+    expect(served.body.result.protocolVersion).toBe('1.10.0');
 
     for (const version of ['1.0.0', '1.6.0', '1.7.0']) {
       const accepted = await controller.handleRpcPayload({
@@ -98,13 +98,13 @@ describe('@tokensafe-ui/vite - OUMV wire 1.7.0', () => {
         params: { protocolVersion: version },
       });
       expect(accepted.body.error).toBeUndefined();
-      expect(accepted.body.result.protocolVersion).toBe('1.9.0');
+      expect(accepted.body.result.protocolVersion).toBe('1.10.0');
     }
 
     const rejected = await controller.handleRpcPayload({
       id: 3,
       method: 'oumv/handshake',
-      params: { protocolVersion: '1.10.0' },
+      params: { protocolVersion: '1.11.0' },
     });
     expect(rejected.body.error.code).toBe(-32006);
   });
@@ -360,7 +360,7 @@ describe('@tokensafe-ui/vite - OUMV wire 1.7.0', () => {
   it('a read-only deployment still omits mutate (and inlineVerify) entirely', async () => {
     const controller = createReactOumvController({ rootDir: tmpDir, readOnly: true });
     const hs = await controller.handleRpcPayload({ id: 1, method: 'oumv/handshake' });
-    expect(hs.body.result.protocolVersion).toBe('1.9.0');
+    expect(hs.body.result.protocolVersion).toBe('1.10.0');
     expect(hs.body.result.capabilities.readOnly).toBe(true);
     expect(hs.body.result.capabilities.mutate).toBeUndefined();
     expect(hs.body.result.capabilities.verify).toBeUndefined();

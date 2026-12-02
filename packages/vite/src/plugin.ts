@@ -714,13 +714,14 @@ export function tokensafeUi(options: TokensafeUiPluginOptions = {}): Plugin {
                     jsonrpc: '2.0',
                     id: payload.id ?? 1,
                     result: {
-                      protocolVersion: '1.9.0',
-                      negotiatedVersion: String((payload.params && payload.params.protocolVersion) || '1.9.0'),
+                      protocolVersion: '1.10.0',
+                      negotiatedVersion: String((payload.params && payload.params.protocolVersion) || '1.10.0'),
                       profile: 'frontend',
                       runtimeInfo: {
                         name: 'tokensafe-ui',
                         version: '0.1.18',
                         framework: 'SolidJS + TokenSafe',
+                        workspaceRoot: server.config.root,
                       },
                       // Honest capability set: the native bridge serves L0-L2 from
                       // registered instances. It does not read source or trace

@@ -754,6 +754,7 @@ export function createReactOumvController(options: ReactRpcOptions) {
           timings: { t_action_ms: total, t_schema_ms: 0, t_propagation_ms: 0, t_dom_ms: 0, t_total_ms: total },
           durationMs: total,
           scope: {
+            dispatch: 'browser',
             checked: ['ordered browser-bridge dispatch'],
             notExecuted: ['native OS events', 'real network'],
             notSupported: ['multi-tab coordination'],
@@ -793,6 +794,7 @@ export function createReactOumvController(options: ReactRpcOptions) {
         },
         durationMs: totalMs,
         scope: {
+          dispatch: 'browser',
           checked: ['browser bridge dispatch (synthetic events)'],
           notExecuted: ['native OS events', 'real network'],
           notSupported: ['multi-tab coordination'],
@@ -903,6 +905,14 @@ function pruneSessions(): void {
     if (!oldest) break;
     sessions.delete(oldest);
     rateBudgets.delete(oldest);
+  }
+}
+
+function realWorkspaceRoot(rootDir: string): string {
+  try {
+    return fs.realpathSync(rootDir);
+  } catch {
+    return path.resolve(rootDir);
   }
 }
 
@@ -1122,11 +1132,11 @@ function workspaceDigest(rootDir: string): string {
           const [majorRaw, minorRaw] = requestedVersion.split('.');
           const major = Number(majorRaw);
           const minor = Number(minorRaw);
-          if (!Number.isInteger(major) || !Number.isInteger(minor) || major !== 1 || minor > 9) {
+          if (!Number.isInteger(major) || !Number.isInteger(minor) || major !== 1 || minor > 10) {
             return rpcError(
               id,
               ERR_UNSUPPORTED,
-              `UNSUPPORTED_CAPABILITY: protocol version ${requestedVersion} (this runtime serves 1.9.0)`,
+              `UNSUPPORTED_CAPABILITY: protocol version ${requestedVersion} (this runtime serves 1.10.0)`,
             );
           }
         }
@@ -1191,8 +1201,8 @@ function workspaceDigest(rootDir: string): string {
           }
         }
         return rpcSuccess(id, {
-          protocolVersion: '1.9.0',
-          negotiatedVersion: requestedVersion || '1.9.0',
+          protocolVersion: '1.10.0',
+          negotiatedVersion: requestedVersion || '1.10.0',
           profile: 'frontend',
           sessionId,
           ttlSeconds: grantedTtl,
@@ -1201,6 +1211,7 @@ function workspaceDigest(rootDir: string): string {
             name: profile.runtimeName,
             version: runtimeVersion,
             framework: profile.runtimeLabel,
+            workspaceRoot: realWorkspaceRoot(options.rootDir),
           },
           capabilities,
         });

@@ -670,6 +670,7 @@ export function createVueOumvController(options: VueRpcOptions) {
           timings: { t_total_ms: total },
           durationMs: total,
           scope: {
+            dispatch: 'browser',
             checked: steps.map((s) => `${s.target}:${s.action}`),
             notExecuted: ['native browser events outside the bridge', 'server-side effects'],
             notSupported: [],
@@ -697,6 +698,7 @@ export function createVueOumvController(options: VueRpcOptions) {
         timings: { ...(one.timings || {}), t_total_ms: total },
         durationMs: total,
         scope: {
+          dispatch: 'browser',
           checked: [`${singleTarget}:${singleAction}`],
           notExecuted: ['native browser events outside the bridge', 'server-side effects'],
           notSupported: [],
@@ -776,6 +778,14 @@ function pruneSessions(): void {
     if (!oldest) break;
     sessions.delete(oldest);
     rateBudgets.delete(oldest);
+  }
+}
+
+function realWorkspaceRoot(rootDir: string): string {
+  try {
+    return fs.realpathSync(rootDir);
+  } catch {
+    return path.resolve(rootDir);
   }
 }
 
@@ -1038,8 +1048,8 @@ function workspaceDigest(rootDir: string): string {
           const [majorRaw, minorRaw] = requested.split('.');
           const major = Number(majorRaw);
           const minor = Number(minorRaw);
-          if (!Number.isInteger(major) || !Number.isInteger(minor) || major !== 1 || minor > 9) {
-            return rpcError(id, ERR_UNSUPPORTED, `UNSUPPORTED_CAPABILITY: protocol version ${requested} (this runtime serves 1.9.0)`);
+          if (!Number.isInteger(major) || !Number.isInteger(minor) || major !== 1 || minor > 10) {
+            return rpcError(id, ERR_UNSUPPORTED, `UNSUPPORTED_CAPABILITY: protocol version ${requested} (this runtime serves 1.10.0)`);
           }
         }
         const sessionId = `sess-${crypto.randomBytes(8).toString('hex')}`;
@@ -1091,13 +1101,18 @@ function workspaceDigest(rootDir: string): string {
           if (formats.length > 0) capabilities.observe.formats = capabilities.observe.formats.filter((f: string) => formats.includes(f));
         }
         return rpcSuccess(id, {
-          protocolVersion: '1.9.0',
-          negotiatedVersion: requested || '1.9.0',
+          protocolVersion: '1.10.0',
+          negotiatedVersion: requested || '1.10.0',
           profile: 'frontend',
           sessionId,
           ttlSeconds: grantedTtl,
           rateLimit: { requests: grantedLimit, windowSeconds: RATE_WINDOW_SECONDS },
-          runtimeInfo: { name: 'vue', version: vueVersion, framework: `Vue ${vueVersion} + Vite` },
+          runtimeInfo: {
+            name: 'vue',
+            version: vueVersion,
+            framework: `Vue ${vueVersion} + Vite`,
+            workspaceRoot: realWorkspaceRoot(options.rootDir),
+          },
           capabilities,
         });
       }
