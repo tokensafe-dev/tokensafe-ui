@@ -425,6 +425,10 @@ export function createVueOumvController(options: VueRpcOptions) {
   // 500 ms TTL only covers events the watcher missed.
   server?.watcher?.on?.('all', () => invalidateWorkspaceDigest(rootDir));
   const readOnly = options.readOnly === true;
+  // Wire 1.11.0: handshake sessions are bound to the configured auth token.
+  const credentialBinding = options.sessionToken
+    ? crypto.createHash('sha256').update(options.sessionToken).digest('hex')
+    : '';
   // Wire 1.8.0: advertised per handshake, and only while a page is attached — a
   // bridge with no page cannot answer the probe, so promising it then would be a
   // false claim. The browser certificate binds its tab before the handshake.
@@ -749,6 +753,8 @@ export function createVueOumvController(options: VueRpcOptions) {
   });
 
   const sessions = new Map<string, number>();
+  /** Wire 1.11.0: sessionId -> sha256 of the auth token it was issued to. */
+  const sessionBindings = new Map<string, string>();
 
   /**
    * §3.2 (wire 1.8.0): per-session request budget -> {limit, windowStart, used}.
@@ -770,6 +776,7 @@ function pruneSessions(): void {
   for (const [id, expiresAt] of sessions) {
     if (now > expiresAt) {
       sessions.delete(id);
+      sessionBindings.delete(id);
       rateBudgets.delete(id);
     }
   }
@@ -777,6 +784,7 @@ function pruneSessions(): void {
     const oldest = sessions.keys().next().value as string | undefined;
     if (!oldest) break;
     sessions.delete(oldest);
+    sessionBindings.delete(oldest);
     rateBudgets.delete(oldest);
   }
 }
@@ -1005,14 +1013,28 @@ function workspaceDigest(rootDir: string): string {
       return rpcError(id, ERR_METHOD_NOT_FOUND, `Method not found: ${method}`);
     }
 
+    // Wire 1.11.0: a metered runtime requires a handshake session on every call.
     if (method === 'oumv/disconnect') {
-      return rpcSuccess(id, { closed: sessions.delete(String(params.sessionId || '')) });
+      const closing = String(params.sessionId || '');
+      const closed = sessions.delete(closing);
+      sessionBindings.delete(closing);
+      return rpcSuccess(id, { closed });
     }
-    if (method !== 'oumv/handshake' && method !== 'handshake' && params.sessionId) {
-      const expiresAt = sessions.get(String(params.sessionId));
-      if (!expiresAt || Date.now() > expiresAt) {
-        sessions.delete(String(params.sessionId));
-        rateBudgets.delete(String(params.sessionId));
+    if (method !== 'oumv/handshake' && method !== 'handshake') {
+      const sessionId = String(params.sessionId || '');
+      if (!sessionId) {
+        return rpcError(
+          id,
+          ERR_VALIDATION_FAILED,
+          'VALIDATION_FAILED: sessionId is required by a runtime that meters calls — run oumv/handshake first',
+          { reason: 'session_required' }
+        );
+      }
+      const expiresAt = sessions.get(sessionId);
+      if (!expiresAt || Date.now() > expiresAt || sessionBindings.get(sessionId) !== credentialBinding) {
+        sessions.delete(sessionId);
+        sessionBindings.delete(sessionId);
+        rateBudgets.delete(sessionId);
         return rpcError(
           id,
           ERR_VALIDATION_FAILED,
@@ -1048,8 +1070,8 @@ function workspaceDigest(rootDir: string): string {
           const [majorRaw, minorRaw] = requested.split('.');
           const major = Number(majorRaw);
           const minor = Number(minorRaw);
-          if (!Number.isInteger(major) || !Number.isInteger(minor) || major !== 1 || minor > 10) {
-            return rpcError(id, ERR_UNSUPPORTED, `UNSUPPORTED_CAPABILITY: protocol version ${requested} (this runtime serves 1.10.0)`);
+          if (!Number.isInteger(major) || !Number.isInteger(minor) || major !== 1 || minor > 11) {
+            return rpcError(id, ERR_UNSUPPORTED, `UNSUPPORTED_CAPABILITY: protocol version ${requested} (this runtime serves 1.11.0)`);
           }
         }
         const sessionId = `sess-${crypto.randomBytes(8).toString('hex')}`;
@@ -1059,6 +1081,7 @@ function workspaceDigest(rootDir: string): string {
           Number.isFinite(rawTtl) && rawTtl > 0 ? Math.min(Math.max(Math.floor(rawTtl), 1), 86400) : SESSION_TTL_SECONDS;
         pruneSessions();
         sessions.set(sessionId, Date.now() + grantedTtl * 1000);
+        sessionBindings.set(sessionId, credentialBinding);
         // Wire 1.8.0: a requested budget only ever tightens the default.
         const rawLimit = Number(params?.rateLimitRequests);
         const grantedLimit =
@@ -1101,8 +1124,8 @@ function workspaceDigest(rootDir: string): string {
           if (formats.length > 0) capabilities.observe.formats = capabilities.observe.formats.filter((f: string) => formats.includes(f));
         }
         return rpcSuccess(id, {
-          protocolVersion: '1.10.0',
-          negotiatedVersion: requested || '1.10.0',
+          protocolVersion: '1.11.0',
+          negotiatedVersion: requested || '1.11.0',
           profile: 'frontend',
           sessionId,
           ttlSeconds: grantedTtl,

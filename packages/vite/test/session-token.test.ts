@@ -209,7 +209,16 @@ describe('tokensafe plugin session token from the environment', () => {
 
     const observe = { jsonrpc: '2.0', id: 2, method: 'oumv/observe', params: { level: 'L0' } };
     expect((await callHttp(rpc, { body: observe })).statusCode).toBe(401);
-    const seen = await callHttp(rpc, { headers: { 'x-oumv-session-token': 'env-token' }, body: observe });
+    // Wire 1.11.0: authenticated calls also carry the handshake session.
+    const handshake = await callHttp(rpc, {
+      headers: { 'x-oumv-session-token': 'env-token' },
+      body: { jsonrpc: '2.0', id: 'session', method: 'oumv/handshake', params: {} },
+    });
+    const sessionId = JSON.parse(handshake.body).result.sessionId;
+    const seen = await callHttp(rpc, {
+      headers: { 'x-oumv-session-token': 'env-token' },
+      body: { ...observe, params: { ...observe.params, sessionId } },
+    });
     expect(seen.statusCode).toBe(200);
     expect(JSON.stringify(JSON.parse(seen.body).result)).toContain('/bridge-route');
   });

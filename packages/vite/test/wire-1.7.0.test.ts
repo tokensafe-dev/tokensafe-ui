@@ -4,6 +4,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { createHash } from 'node:crypto';
 import { createReactOumvController } from '../src/index.js';
+import { rpcCall } from './helpers/rpc-call.js';
 
 const sha = (text: string) => 'sha256:' + createHash('sha256').update(text).digest('hex');
 
@@ -86,25 +87,25 @@ describe('@tokensafe-ui/vite - OUMV wire 1.7.0', () => {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
-  it('serves protocolVersion 1.10.0 and accepts every 1.x minor up to 10', async () => {
+  it('serves protocolVersion 1.11.0 and accepts every 1.x minor up to 11', async () => {
     const controller = createReactOumvController({ rootDir: tmpDir });
-    const served = await controller.handleRpcPayload({ id: 1, method: 'oumv/handshake' });
-    expect(served.body.result.protocolVersion).toBe('1.10.0');
+    const served = await rpcCall(controller, { id: 1, method: 'oumv/handshake' });
+    expect(served.body.result.protocolVersion).toBe('1.11.0');
 
     for (const version of ['1.0.0', '1.6.0', '1.7.0']) {
-      const accepted = await controller.handleRpcPayload({
+      const accepted = await rpcCall(controller, {
         id: 2,
         method: 'oumv/handshake',
         params: { protocolVersion: version },
       });
       expect(accepted.body.error).toBeUndefined();
-      expect(accepted.body.result.protocolVersion).toBe('1.10.0');
+      expect(accepted.body.result.protocolVersion).toBe('1.11.0');
     }
 
-    const rejected = await controller.handleRpcPayload({
+    const rejected = await rpcCall(controller, {
       id: 3,
       method: 'oumv/handshake',
-      params: { protocolVersion: '1.11.0' },
+      params: { protocolVersion: '1.12.0' },
     });
     expect(rejected.body.error.code).toBe(-32006);
   });
@@ -113,11 +114,11 @@ describe('@tokensafe-ui/vite - OUMV wire 1.7.0', () => {
     // The headless stdio controller has no DevServer bridge: verify would always
     // be -32008, so the capability must stay absent instead of promising a verdict.
     const controller = createReactOumvController({ rootDir: tmpDir });
-    const hs = await controller.handleRpcPayload({ id: 1, method: 'oumv/handshake' });
+    const hs = await rpcCall(controller, { id: 1, method: 'oumv/handshake' });
     expect(hs.body.result.capabilities.mutate.occ).toBe(true);
     expect(hs.body.result.capabilities.mutate.inlineVerify).toBeUndefined();
 
-    const applied = await controller.handleRpcPayload({
+    const applied = await rpcCall(controller, {
       id: 2,
       method: 'oumv/applyEdit',
       params: {
@@ -144,11 +145,11 @@ describe('@tokensafe-ui/vite - OUMV wire 1.7.0', () => {
     // is attached.
     const bridge = fakeBridge({ verify: 'passed' });
     const controller = createReactOumvController({ rootDir: tmpDir, server: bridge.server });
-    const hs = await controller.handleRpcPayload({ id: 1, method: 'oumv/handshake' });
+    const hs = await rpcCall(controller, { id: 1, method: 'oumv/handshake' });
     expect(hs.body.result.capabilities.mutate.inlineVerify).toBeUndefined();
     announceBrowser(bridge);
 
-    const applied = await controller.handleRpcPayload({
+    const applied = await rpcCall(controller, {
       id: 2,
       method: 'oumv/applyEdit',
       params: {
@@ -173,7 +174,7 @@ describe('@tokensafe-ui/vite - OUMV wire 1.7.0', () => {
     const controller = createReactOumvController({ rootDir: tmpDir, server: bridge.server });
     announceBrowser(bridge);
 
-    const applied = await controller.handleRpcPayload({
+    const applied = await rpcCall(controller, {
       id: 1,
       method: 'oumv/applyEdit',
       params: {
@@ -196,7 +197,7 @@ describe('@tokensafe-ui/vite - OUMV wire 1.7.0', () => {
     const bridge = fakeBridge();
     const controller = createReactOumvController({ rootDir: tmpDir, server: bridge.server });
     // No snapshot: the controller cannot reach a tab.
-    const applied = await controller.handleRpcPayload({
+    const applied = await rpcCall(controller, {
       id: 1,
       method: 'oumv/applyEdit',
       params: {
@@ -219,7 +220,7 @@ describe('@tokensafe-ui/vite - OUMV wire 1.7.0', () => {
     fs.writeFileSync(other, otherSource, 'utf-8');
     const controller = createReactOumvController({ rootDir: tmpDir });
 
-    const refused = await controller.handleRpcPayload({
+    const refused = await rpcCall(controller, {
       id: 1,
       method: 'oumv/applyEdit',
       params: {
@@ -244,7 +245,7 @@ describe('@tokensafe-ui/vite - OUMV wire 1.7.0', () => {
 
   it('returns -32009 with nearest lines and a suggested window for an absent target', async () => {
     const controller = createReactOumvController({ rootDir: tmpDir });
-    const missed = await controller.handleRpcPayload({
+    const missed = await rpcCall(controller, {
       id: 1,
       method: 'oumv/applyEdit',
       params: {
@@ -276,7 +277,7 @@ describe('@tokensafe-ui/vite - OUMV wire 1.7.0', () => {
 
   it('returns -32009 with occurrences when the target exists outside the requested window', async () => {
     const controller = createReactOumvController({ rootDir: tmpDir });
-    const missed = await controller.handleRpcPayload({
+    const missed = await rpcCall(controller, {
       id: 1,
       method: 'oumv/applyEdit',
       params: {
@@ -302,7 +303,7 @@ describe('@tokensafe-ui/vite - OUMV wire 1.7.0', () => {
 
   it('scopes a hunk to startLine/endLine and clamps an oversized endLine', async () => {
     const controller = createReactOumvController({ rootDir: tmpDir });
-    const applied = await controller.handleRpcPayload({
+    const applied = await rpcCall(controller, {
       id: 1,
       method: 'oumv/applyEdit',
       params: {
@@ -318,7 +319,7 @@ describe('@tokensafe-ui/vite - OUMV wire 1.7.0', () => {
     expect(applied.body.result.hunksApplied).toBe(1);
     expect(fs.readFileSync(file, 'utf-8')).toContain('export const beta = 22;');
 
-    const inverted = await createReactOumvController({ rootDir: tmpDir }).handleRpcPayload({
+    const inverted = await rpcCall(createReactOumvController({ rootDir: tmpDir }), {
       id: 2,
       method: 'oumv/applyEdit',
       params: {
@@ -336,7 +337,7 @@ describe('@tokensafe-ui/vite - OUMV wire 1.7.0', () => {
     fs.writeFileSync(file, 'const a = 1;\nconst a = 1;\n', 'utf-8');
     const text = fs.readFileSync(file, 'utf-8');
     const controller = createReactOumvController({ rootDir: tmpDir });
-    const ambiguous = await controller.handleRpcPayload({
+    const ambiguous = await rpcCall(controller, {
       id: 1,
       method: 'oumv/applyEdit',
       params: {
@@ -359,13 +360,13 @@ describe('@tokensafe-ui/vite - OUMV wire 1.7.0', () => {
 
   it('a read-only deployment still omits mutate (and inlineVerify) entirely', async () => {
     const controller = createReactOumvController({ rootDir: tmpDir, readOnly: true });
-    const hs = await controller.handleRpcPayload({ id: 1, method: 'oumv/handshake' });
-    expect(hs.body.result.protocolVersion).toBe('1.10.0');
+    const hs = await rpcCall(controller, { id: 1, method: 'oumv/handshake' });
+    expect(hs.body.result.protocolVersion).toBe('1.11.0');
     expect(hs.body.result.capabilities.readOnly).toBe(true);
     expect(hs.body.result.capabilities.mutate).toBeUndefined();
     expect(hs.body.result.capabilities.verify).toBeUndefined();
 
-    const edit = await controller.handleRpcPayload({
+    const edit = await rpcCall(controller, {
       id: 2,
       method: 'oumv/applyEdit',
       params: { path: 'src/data.ts', mode: 'replace', replacement: 'x', expectedVersion: sha(SOURCE) },

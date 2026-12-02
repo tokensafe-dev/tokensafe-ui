@@ -10,6 +10,7 @@ import {
   getVueBridgeClientCode,
   VUE_BRIDGE_PUBLIC_PATH,
 } from '../src/index.js';
+import { rpcCall } from './helpers/rpc-call.js';
 
 const sha = (text: string) => 'sha256:' + crypto.createHash('sha256').update(text, 'utf-8').digest('hex');
 
@@ -70,7 +71,7 @@ describe('@tokensafe-ui/vite - Vue OUMV support (wire 1.6.0)', () => {
       const appVersion = sha(fs.readFileSync(path.join(tmp, 'src', 'App.vue'), 'utf-8'));
 
       const controller = createVueOumvController({ rootDir: tmp, server: makeFakeServer() as any });
-      const applied = await controller.handleRpcPayload({
+      const applied = await rpcCall(controller, {
         id: 'batch',
         method: 'oumv/applyEdit',
         params: {
@@ -86,7 +87,7 @@ describe('@tokensafe-ui/vite - Vue OUMV support (wire 1.6.0)', () => {
 
       // A stale version on the second item must leave the first file untouched.
       const before = fs.readFileSync(path.join(tmp, 'src', 'App.vue'), 'utf-8');
-      const refused = await controller.handleRpcPayload({
+      const refused = await rpcCall(controller, {
         id: 'batch-atomic',
         method: 'oumv/applyEdit',
         params: {
@@ -145,19 +146,19 @@ describe('@tokensafe-ui/vite - Vue OUMV support (wire 1.6.0)', () => {
     const server = makeFakeServer();
     const controller = createVueOumvController({ rootDir: tmpDir, server: server as any });
 
-    const handshake = await controller.handleRpcPayload({
+    const handshake = await rpcCall(controller, {
       jsonrpc: '2.0',
       id: 1,
       method: 'oumv/handshake',
       params: { protocolVersion: '1.0.0' },
     });
     const result = handshake.body.result;
-    expect(result.protocolVersion).toBe('1.10.0');
+    expect(result.protocolVersion).toBe('1.11.0');
     expect(result.profile).toBe('frontend');
     expect(result.sessionId).toMatch(/^sess-/);
     expect(result.capabilities.observe.levels).toContain('L3');
 
-    const sessionExpired = await controller.handleRpcPayload({
+    const sessionExpired = await rpcCall(controller, {
       jsonrpc: '2.0',
       id: 2,
       method: 'oumv/observe',
@@ -165,7 +166,7 @@ describe('@tokensafe-ui/vite - Vue OUMV support (wire 1.6.0)', () => {
     });
     expect(sessionExpired.body.error.code).toBe(-32011);
 
-    const unknownVersion = await controller.handleRpcPayload({
+    const unknownVersion = await rpcCall(controller, {
       jsonrpc: '2.0',
       id: 3,
       method: 'oumv/handshake',
@@ -173,12 +174,12 @@ describe('@tokensafe-ui/vite - Vue OUMV support (wire 1.6.0)', () => {
     });
     expect(unknownVersion.body.error.code).toBe(-32006);
 
-    const l0 = await controller.handleRpcPayload({ jsonrpc: '2.0', id: 4, method: 'oumv/observe', params: { level: 'L0' } });
+    const l0 = await rpcCall(controller, { jsonrpc: '2.0', id: 4, method: 'oumv/observe', params: { level: 'L0' } });
     expect(l0.body.result.level).toBe('L0');
     expect(l0.body.result.data.framework).toBe('vue');
     expect(l0.body.result.data.staticComponentsCount).toBeGreaterThan(0);
 
-    const l1 = await controller.handleRpcPayload({
+    const l1 = await rpcCall(controller, {
       jsonrpc: '2.0',
       id: 5,
       method: 'oumv/observe',
@@ -188,7 +189,7 @@ describe('@tokensafe-ui/vite - Vue OUMV support (wire 1.6.0)', () => {
     expect(l1.body.result.data.hasMore).toBe(true);
     expect(l1.body.result.data.items.length).toBe(1);
 
-    const l2 = await controller.handleRpcPayload({
+    const l2 = await rpcCall(controller, {
       jsonrpc: '2.0',
       id: 6,
       method: 'oumv/observe',
@@ -197,7 +198,7 @@ describe('@tokensafe-ui/vite - Vue OUMV support (wire 1.6.0)', () => {
     expect(l2.body.result.data.target).toBe('App');
     expect(l2.body.result.evidence).toBeTruthy();
 
-    const l3 = await controller.handleRpcPayload({
+    const l3 = await rpcCall(controller, {
       jsonrpc: '2.0',
       id: 7,
       method: 'oumv/observe',
@@ -207,7 +208,7 @@ describe('@tokensafe-ui/vite - Vue OUMV support (wire 1.6.0)', () => {
     expect(l3.body.result.data.version).toBe(sha(appVue));
     expect(l3.body.result.data.endLine).toBe(appVue.split('\n').length);
 
-    const unknownLevel = await controller.handleRpcPayload({
+    const unknownLevel = await rpcCall(controller, {
       jsonrpc: '2.0',
       id: 8,
       method: 'oumv/observe',
@@ -220,7 +221,7 @@ describe('@tokensafe-ui/vite - Vue OUMV support (wire 1.6.0)', () => {
     const server = makeFakeServer();
     const controller = createVueOumvController({ rootDir: tmpDir, server: server as any });
 
-    const full = await controller.handleRpcPayload({
+    const full = await rpcCall(controller, {
       jsonrpc: '2.0',
       id: 1,
       method: 'oumv/getSource',
@@ -228,7 +229,7 @@ describe('@tokensafe-ui/vite - Vue OUMV support (wire 1.6.0)', () => {
     });
     expect(full.body.result.version).toBe(sha(appVue));
 
-    const unchanged = await controller.handleRpcPayload({
+    const unchanged = await rpcCall(controller, {
       jsonrpc: '2.0',
       id: 2,
       method: 'oumv/getSource',
@@ -237,7 +238,7 @@ describe('@tokensafe-ui/vite - Vue OUMV support (wire 1.6.0)', () => {
     expect(unchanged.body.result.unchanged).toBe(true);
     expect(unchanged.body.result.source).toBeUndefined();
 
-    const windowed = await controller.handleRpcPayload({
+    const windowed = await rpcCall(controller, {
       jsonrpc: '2.0',
       id: 3,
       method: 'oumv/getSource',
@@ -246,7 +247,7 @@ describe('@tokensafe-ui/vite - Vue OUMV support (wire 1.6.0)', () => {
     expect(windowed.body.result.startLine).toBe(1);
     expect(windowed.body.result.endLine).toBe(3);
 
-    const unknownSymbol = await controller.handleRpcPayload({
+    const unknownSymbol = await rpcCall(controller, {
       jsonrpc: '2.0',
       id: 4,
       method: 'oumv/getSource',
@@ -254,7 +255,7 @@ describe('@tokensafe-ui/vite - Vue OUMV support (wire 1.6.0)', () => {
     });
     expect(unknownSymbol.body.error.code).toBe(-32009);
 
-    const impact = await controller.handleRpcPayload({
+    const impact = await rpcCall(controller, {
       jsonrpc: '2.0',
       id: 5,
       method: 'oumv/understand',
@@ -268,7 +269,7 @@ describe('@tokensafe-ui/vite - Vue OUMV support (wire 1.6.0)', () => {
     const server = makeFakeServer();
     const controller = createVueOumvController({ rootDir: tmpDir, server: server as any });
 
-    const traversal = await controller.handleRpcPayload({
+    const traversal = await rpcCall(controller, {
       jsonrpc: '2.0',
       id: 1,
       method: 'oumv/applyEdit',
@@ -276,7 +277,7 @@ describe('@tokensafe-ui/vite - Vue OUMV support (wire 1.6.0)', () => {
     });
     expect(traversal.body.error.code).toBe(-32003);
 
-    const missing = await controller.handleRpcPayload({
+    const missing = await rpcCall(controller, {
       jsonrpc: '2.0',
       id: 2,
       method: 'oumv/applyEdit',
@@ -284,7 +285,7 @@ describe('@tokensafe-ui/vite - Vue OUMV support (wire 1.6.0)', () => {
     });
     expect(missing.body.error.code).toBe(-32009);
 
-    const noVersion = await controller.handleRpcPayload({
+    const noVersion = await rpcCall(controller, {
       jsonrpc: '2.0',
       id: 3,
       method: 'oumv/applyEdit',
@@ -292,7 +293,7 @@ describe('@tokensafe-ui/vite - Vue OUMV support (wire 1.6.0)', () => {
     });
     expect(noVersion.body.error.code).toBe(-32011);
 
-    const broken = await controller.handleRpcPayload({
+    const broken = await rpcCall(controller, {
       jsonrpc: '2.0',
       id: 4,
       method: 'oumv/applyEdit',
@@ -304,7 +305,7 @@ describe('@tokensafe-ui/vite - Vue OUMV support (wire 1.6.0)', () => {
     });
     expect(broken.body.error.code).toBe(-32002);
 
-    const unknownMode = await controller.handleRpcPayload({
+    const unknownMode = await rpcCall(controller, {
       jsonrpc: '2.0',
       id: 5,
       method: 'oumv/applyEdit',
@@ -315,7 +316,7 @@ describe('@tokensafe-ui/vite - Vue OUMV support (wire 1.6.0)', () => {
     const duplicateSource =
       'export function one() {\n  return value();\n}\nexport function two() {\n  return value();\n}\n';
     fs.writeFileSync(path.join(tmpDir, 'src', 'Duplicate.js'), duplicateSource, 'utf-8');
-    const duplicate = await controller.handleRpcPayload({
+    const duplicate = await rpcCall(controller, {
       jsonrpc: '2.0',
       id: 6,
       method: 'oumv/applyEdit',
@@ -332,7 +333,7 @@ describe('@tokensafe-ui/vite - Vue OUMV support (wire 1.6.0)', () => {
     expect(duplicate.body.error.data.suggestedHunks.length).toBe(2);
     expect(fs.readFileSync(path.join(tmpDir, 'src', 'Duplicate.js'), 'utf-8')).toBe(duplicateSource);
 
-    const scoped = await controller.handleRpcPayload({
+    const scoped = await rpcCall(controller, {
       jsonrpc: '2.0',
       id: 7,
       method: 'oumv/applyEdit',
@@ -354,7 +355,7 @@ describe('@tokensafe-ui/vite - Vue OUMV support (wire 1.6.0)', () => {
     const server = makeFakeServer();
     const controller = createVueOumvController({ rootDir: tmpDir, server: server as any });
 
-    const offline = await controller.handleRpcPayload({
+    const offline = await rpcCall(controller, {
       jsonrpc: '2.0',
       id: 1,
       method: 'oumv/verify',
@@ -387,7 +388,7 @@ describe('@tokensafe-ui/vite - Vue OUMV support (wire 1.6.0)', () => {
       }
     };
 
-    const verify = await controller.handleRpcPayload({
+    const verify = await rpcCall(controller, {
       jsonrpc: '2.0',
       id: 2,
       method: 'oumv/verify',
@@ -397,7 +398,7 @@ describe('@tokensafe-ui/vite - Vue OUMV support (wire 1.6.0)', () => {
     expect(verify.body.result.timings.t_total_ms).toBeGreaterThanOrEqual(0);
     expect(verify.body.result.scope.checked).toContain('certificationProbe:conformance-probe');
 
-    const multi = await controller.handleRpcPayload({
+    const multi = await rpcCall(controller, {
       jsonrpc: '2.0',
       id: 3,
       method: 'oumv/verify',
@@ -411,14 +412,14 @@ describe('@tokensafe-ui/vite - Vue OUMV support (wire 1.6.0)', () => {
     });
     expect(multi.body.result.steps.length).toBe(2);
 
-    const l4 = await controller.handleRpcPayload({ jsonrpc: '2.0', id: 4, method: 'oumv/observe', params: { level: 'L4' } });
+    const l4 = await rpcCall(controller, { jsonrpc: '2.0', id: 4, method: 'oumv/observe', params: { level: 'L4' } });
     expect(Array.isArray(l4.body.result.data.traces)).toBe(true);
   });
 
   it('refuses a scoped edit whose mode is absent (revision v1.22)', async () => {
     const server = makeFakeServer();
     const controller = createVueOumvController({ rootDir: tmpDir, server: server as any });
-    const body: any = (await controller.handleRpcPayload({
+    const body: any = (await rpcCall(controller, {
       id: 'sym',
       method: 'oumv/applyEdit',
       params: { path: 'src/App.vue', symbol: 'App', replacement: '<template />', expectedVersion: 'sha256:' + '0'.repeat(64) },
@@ -430,7 +431,7 @@ describe('@tokensafe-ui/vite - Vue OUMV support (wire 1.6.0)', () => {
   it('answers batch payloads with one response per request', async () => {
     const server = makeFakeServer();
     const controller = createVueOumvController({ rootDir: tmpDir, server: server as any });
-    const batch = await controller.handleRpcPayload([
+    const batch = await rpcCall(controller, [
       { jsonrpc: '2.0', id: 'a', method: 'oumv/observe', params: { level: 'L0' } },
       { jsonrpc: '2.0', id: 'b', method: 'oumv/nonexistentMethod', params: {} },
     ]);

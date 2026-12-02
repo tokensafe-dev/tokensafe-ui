@@ -23,10 +23,11 @@ export function resolveOumvSessionToken(
   return undefined;
 }
 
-/** Token an HTTP/WS request presents: `X-OUMV-Session-Token`, else `Authorization: Bearer`. */
+/** Token an HTTP/WS request presents: `X-OUMV-Auth-Token`, the legacy
+ * `X-OUMV-Session-Token`, else `Authorization: Bearer`. */
 export function presentedOumvSessionToken(req: { headers?: Record<string, unknown> } | null | undefined): string {
   const headers = (req?.headers ?? {}) as Record<string, unknown>;
-  const direct = headers['x-oumv-session-token'];
+  const direct = headers['x-oumv-auth-token'] ?? headers['x-oumv-session-token'];
   if (typeof direct === 'string' && direct) return direct;
   const authorization = headers.authorization;
   if (typeof authorization === 'string' && authorization.toLowerCase().startsWith('bearer ')) {

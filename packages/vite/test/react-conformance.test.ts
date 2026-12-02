@@ -5,6 +5,7 @@ import os from 'node:os';
 import crypto from 'node:crypto';
 import { createRequire } from 'node:module';
 import { createReactOumvController } from '../src/index.js';
+import { rpcCall } from './helpers/rpc-call.js';
 
 const require = createRequire(import.meta.url);
 
@@ -164,7 +165,7 @@ describe('@tokensafe-ui/vite React Adapter — OUMV fixture certification', () =
     }
 
     const transport = memoryTransport(async (request: any) => {
-      const out = await controller.handleRpcPayload(request);
+      const out = await rpcCall(controller, request);
       return out.body;
     });
     const spec = loadFixtures(FIXTURES_PATH);
@@ -176,7 +177,7 @@ describe('@tokensafe-ui/vite React Adapter — OUMV fixture certification', () =
 
   it('answers the canonical observe envelope (level/format/data)', async () => {
     const controller = createReactOumvController({ rootDir: tmpDir });
-    const l0 = await controller.handleRpcPayload({ id: 1, method: 'oumv/observe', params: { level: 'L0' } });
+    const l0 = await rpcCall(controller, { id: 1, method: 'oumv/observe', params: { level: 'L0' } });
 
     expect(l0.body.result.level).toBe('L0');
     expect(l0.body.result.format).toBe('yaml');
@@ -189,10 +190,10 @@ describe('@tokensafe-ui/vite React Adapter — OUMV fixture certification', () =
 
   it('narrows handshake capabilities to the requested levels', async () => {
     const controller = createReactOumvController({ rootDir: tmpDir });
-    const full = await controller.handleRpcPayload({ id: 1, method: 'oumv/handshake' });
+    const full = await rpcCall(controller, { id: 1, method: 'oumv/handshake' });
     expect(full.body.result.capabilities.observe.levels).toHaveLength(5);
 
-    const narrowed = await controller.handleRpcPayload({
+    const narrowed = await rpcCall(controller, {
       id: 2,
       method: 'oumv/handshake',
       params: { requestedCapabilities: { observe: { levels: ['L0', 'L1'] } } },
@@ -239,7 +240,7 @@ describe('@tokensafe-ui/vite React Adapter — OUMV fixture certification', () =
     const controller = createReactOumvController({ rootDir: tmpDir, server: fakeServer });
     handlers['oumv:react-snapshot']?.(snapshotPayload());
 
-    const l1 = await controller.handleRpcPayload({
+    const l1 = await rpcCall(controller, {
       id: 1,
       method: 'oumv/observe',
       params: { level: 'L1', format: 'json' },
