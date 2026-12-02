@@ -118,6 +118,11 @@ function decodeFrame(buffer: Buffer): Frame | null {
   return { fin, opcode, payload, size: offset + length };
 }
 
+/** §2.2 body ceiling mirrored on the WS binding: a frame or a fragmented
+ * message larger than this closes the peer with 1009 instead of growing memory
+ * without bound (audit Low: no WS frame limit). */
+const MAX_WS_MESSAGE_BYTES = 1024 * 1024;
+
 class WebSocketPeer {
   private buffer = Buffer.alloc(0);
   private fragments: Buffer[] = [];
@@ -180,6 +185,12 @@ class WebSocketPeer {
       }
       if (frame.opcode === 0xa) continue;
       if (frame.opcode === 0x0 || frame.opcode === 0x1 || frame.opcode === 0x2) {
+        const pending = this.fragments.reduce((total, part) => total + part.length, 0) + frame.payload.length;
+        if (frame.payload.length > MAX_WS_MESSAGE_BYTES || pending > MAX_WS_MESSAGE_BYTES) {
+          this.fragments = [];
+          this.close(1009, 'message too big');
+          return;
+        }
         this.fragments.push(frame.payload);
         if (!frame.fin) continue;
         const text = Buffer.concat(this.fragments).toString('utf-8');
