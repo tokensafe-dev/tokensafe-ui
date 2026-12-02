@@ -132,7 +132,7 @@ export interface ReactRpcOptions {
  */
 export interface FrontendRuntimeProfile {
   /** Snapshot/observe `framework` value. */
-  framework: 'react' | 'solid' | 'angular';
+  framework: 'react' | 'solid' | 'angular' | 'vue';
   /** Human-facing name used in notes and messages (`React`, `Solid`). */
   displayName: string;
   /** Handshake `runtimeInfo.name` and `asOumvAdapter().name`. */
@@ -157,6 +157,16 @@ export interface FrontendRuntimeProfile {
    * its own scanner that returns the same `StaticDiscoveryResult` shape.
    */
   staticIndex?: (rootDir: string) => StaticDiscoveryResult;
+  /**
+   * Symbol range extractor. Defaults to the JSX/TS scanner; an SFC runtime
+   * (Vue) supplies one that finds the declaration inside `<script>`.
+   */
+  extractSymbol?: (source: string, symbol: string) => { source: string; startLine: number; endLine: number } | null;
+  /**
+   * Syntax pre-flight. Defaults to a Babel JSX/TS parse; an SFC runtime (Vue)
+   * validates `<template>`/`<script>` blocks instead of parsing the whole file.
+   */
+  validateSource?: (filePath: string, source: string) => void;
 }
 
 export const REACT_RUNTIME_PROFILE: FrontendRuntimeProfile = {
@@ -487,6 +497,14 @@ export function createReactOumvController(options: ReactRpcOptions) {
   // Angular components are classes, not JSX functions: its profile supplies a
   // `@Component` scanner. React and Solid keep the shared TSX scanner.
   const scanStatic = profile.staticIndex ?? scanProjectStaticResources;
+  /** Profile-aware symbol slicing (JSX by default, SFC for Vue). */
+  const extractSymbol = (source: string, symbol: string) =>
+    profile.extractSymbol?.(source, symbol) ?? extractSymbolRange(source, symbol);
+  /** Profile-aware syntax pre-flight (JSX by default, SFC for Vue). */
+  const validateSource = (filePath: string, source: string): void => {
+    if (profile.validateSource) return profile.validateSource(filePath, source);
+    parser.parse(source, { sourceType: 'unambiguous', plugins: ['typescript', 'jsx'] });
+  };
   // Wire 1.7.0 `mutate.inlineVerify`: the dispatch path exists when a DevServer WS
   // Wire 1.8.0: the capability is advertised per handshake, and only while a page
   // is actually attached — a bridge that exists but has no page cannot answer the
@@ -721,7 +739,7 @@ export function createReactOumvController(options: ReactRpcOptions) {
     }
 
     if (steps.length > 0) {
-      const results: Array<{ target: string; statusCode: number; status: string; responseBody: unknown }> = [];
+      const results: Array<{ target: string; action: string; statusCode: number; status: string; responseBody: unknown }> = [];
       let total = 0;
       for (const step of steps) {
         const stepTarget = String(step?.target || '').trim();
@@ -737,6 +755,7 @@ export function createReactOumvController(options: ReactRpcOptions) {
         total += stepMs;
         results.push({
           target: stepRes.target || stepTarget,
+          action: stepAction,
           statusCode: stepRes.status === 'failed' ? 500 : 200,
           status: stepRes.status === 'failed' ? 'failed' : 'passed',
           responseBody: stepRes.diff ?? {},
@@ -759,7 +778,10 @@ export function createReactOumvController(options: ReactRpcOptions) {
           durationMs: total,
           scope: {
             dispatch: 'browser',
-            checked: ['ordered browser-bridge dispatch'],
+            checked: [
+              ...results.map((step) => `${step.target}:${step.action}`),
+              'ordered browser-bridge dispatch',
+            ],
             notExecuted: ['native OS events', 'real network'],
             notSupported: ['multi-tab coordination'],
           },
@@ -799,7 +821,7 @@ export function createReactOumvController(options: ReactRpcOptions) {
         durationMs: totalMs,
         scope: {
           dispatch: 'browser',
-          checked: ['browser bridge dispatch (synthetic events)'],
+          checked: [`${target}:${action}`, 'browser bridge dispatch (synthetic events)'],
           notExecuted: ['native OS events', 'real network'],
           notSupported: ['multi-tab coordination'],
         },
@@ -1345,6 +1367,26 @@ function workspaceDigest(rootDir: string): string {
               c.filePath.toLowerCase().includes(filterLower)
           );
           const staticComponents = allMatchingStatic.slice(0, staticLimit);
+          // §4.1 unified L1 items: one paginated list whether the framework calls
+          // them components, elements or static matches (Vue/Solid parity).
+          const surfaceItems = [
+            ...(snap?.mountedComponents ?? []).map((c) => ({
+              kind: 'mounted',
+              id: c.id,
+              name: c.name,
+              ...(c.propsKeys?.length ? { props: c.propsKeys } : {}),
+            })),
+            ...(snap?.interactiveSurface ?? []).map((el) => ({
+              kind: 'element',
+              id: el.id,
+              tag: el.tag,
+              ...(el.role ? { role: el.role } : {}),
+              ...(el.label ? { label: el.label } : {}),
+              ...(el.action ? { action: el.action } : {}),
+            })),
+            ...allMatchingStatic.map((c) => ({ kind: 'static', id: c.id, name: c.name, filePath: c.filePath })),
+          ];
+          const itemsPage = pageSlice(surfaceItems, params?.limit, params?.cursor);
           const staticByName = new Map(staticRes.components.map((c) => [c.name, c]));
           const contractIds = new Set(contracts.map((c) => c.componentId));
           const resources: OumvResourceReference[] = [];
@@ -1487,7 +1529,12 @@ function workspaceDigest(rootDir: string): string {
                   route: snap.route,
                   total: collection.total,
                   provenanceSummary: collection.provenanceSummary,
-                  ...(staticPage.hasMore !== undefined ? { hasMore: staticPage.hasMore } : {}),
+                  items: itemsPage.page,
+                  ...(itemsPage.hasMore !== undefined
+                    ? { hasMore: itemsPage.hasMore }
+                    : staticPage.hasMore !== undefined
+                      ? { hasMore: staticPage.hasMore }
+                      : {}),
                   ...(staticPage.nextCursor ? { nextCursor: staticPage.nextCursor } : {}),
                 },
                 evidence: {
@@ -1515,7 +1562,12 @@ function workspaceDigest(rootDir: string): string {
                 total: collection.total,
                 provenanceSummary: collection.provenanceSummary,
                 route: snap.route,
-                ...(staticPage.hasMore !== undefined ? { hasMore: staticPage.hasMore } : {}),
+                items: itemsPage.page,
+                ...(itemsPage.hasMore !== undefined
+                  ? { hasMore: itemsPage.hasMore }
+                  : staticPage.hasMore !== undefined
+                    ? { hasMore: staticPage.hasMore }
+                    : {}),
                 ...(staticPage.nextCursor ? { nextCursor: staticPage.nextCursor } : {}),
               },
               components: mounted,
@@ -1578,6 +1630,12 @@ function workspaceDigest(rootDir: string): string {
             total: resources.length,
             provenanceSummary,
           };
+          // §4.1 unified static L1 items (paged like the browser surface).
+          const staticItemsPage = pageSlice(
+            allMatchingStatic.map((c) => ({ kind: 'static', id: c.id, name: c.name, filePath: c.filePath })),
+            params?.limit,
+            params?.cursor
+          );
 
           const offlineYamlLines = [
             `view: offline-static`,
@@ -1613,8 +1671,9 @@ function workspaceDigest(rootDir: string): string {
               data: {
                 total: collection.total,
                 provenanceSummary: collection.provenanceSummary,
-                ...(staticPage.hasMore !== undefined ? { hasMore: staticPage.hasMore } : {}),
-                ...(staticPage.nextCursor ? { nextCursor: staticPage.nextCursor } : {}),
+                items: staticItemsPage.page,
+                ...(staticItemsPage.hasMore !== undefined ? { hasMore: staticItemsPage.hasMore } : {}),
+                ...(staticItemsPage.nextCursor ? { nextCursor: staticItemsPage.nextCursor } : {}),
               },
               note: `No browser tab connected yet — returning compact static AST ${profile.displayName} surface.`,
               evidence: {
@@ -1641,8 +1700,9 @@ function workspaceDigest(rootDir: string): string {
             data: {
               total: collection.total,
               provenanceSummary: collection.provenanceSummary,
-              ...(staticPage.hasMore !== undefined ? { hasMore: staticPage.hasMore } : {}),
-              ...(staticPage.nextCursor ? { nextCursor: staticPage.nextCursor } : {}),
+              items: staticItemsPage.page,
+              ...(staticItemsPage.hasMore !== undefined ? { hasMore: staticItemsPage.hasMore } : {}),
+              ...(staticItemsPage.nextCursor ? { nextCursor: staticItemsPage.nextCursor } : {}),
             },
             components: staticPage.hasMore !== undefined ? staticPage.page : staticComponents,
             routes: staticRes.routes,
@@ -1745,7 +1805,10 @@ function workspaceDigest(rootDir: string): string {
           const l3Data = {
             target: primary || secondary,
             filePath: path.relative(rootDir, resolved),
+            path: path.relative(rootDir, resolved),
             version,
+            startLine: 1,
+            endLine: lines.length,
             source: numberedSource,
             contracts: matchingContracts,
             evidence: {
@@ -1866,6 +1929,12 @@ function workspaceDigest(rootDir: string): string {
             filePath: targetFile || undefined,
             directlyAffected,
             indirectlyAffected,
+            affectedSymbols: [
+              ...directlyAffected.map((file) => ({ file, symbol: cleanName || '', reason: 'direct' })),
+              ...indirectlyAffected.map((file) => ({ file, symbol: '', reason: 'indirect' })),
+            ],
+            breakingRisk:
+              directlyAffected.length === 0 ? 'low' : directlyAffected.length <= 3 ? 'medium' : 'high',
             safeComponents,
             recommendation,
             contracts: matchingContracts,
@@ -1990,7 +2059,7 @@ function workspaceDigest(rootDir: string): string {
         }
 
         if (symbol) {
-          const sliced = extractSymbolRange(fullSource, symbol);
+          const sliced = extractSymbol(fullSource, symbol);
           if (sliced) {
             return rpcSuccess(id, {
               symbol,
@@ -2017,7 +2086,7 @@ function workspaceDigest(rootDir: string): string {
           version,
           source: allLines.slice(windowStart - 1, windowEnd).join('\n'),
           startLine: windowStart,
-          endLine: fullSource.split('\n').length,
+          endLine: windowEnd,
         });
       }
 
@@ -2105,7 +2174,7 @@ function workspaceDigest(rootDir: string): string {
           let syntaxCheck: Record<string, string> = { status: 'skipped', tool: '@babel/parser' };
           if (mode !== 'delete' && mode !== 'rename') {
             try {
-              parser.parse(String(replacement), { sourceType: 'unambiguous', plugins: ['typescript', 'jsx'] });
+              validateSource(resolved, String(replacement));
               syntaxCheck = { status: 'passed', tool: '@babel/parser' };
             } catch (err: any) {
               return rpcError(id, ERR_SYNTAX, `SYNTAX_ERROR: pre-flight parse failed: ${err.message}`);
@@ -2336,8 +2405,8 @@ function workspaceDigest(rootDir: string): string {
             rootDir,
             edits: params.edits,
             resolvePath: (rel) => validateProjectPath(rel, rootDir),
-            syntaxCheck: (text) => {
-              parser.parse(text, { sourceType: 'unambiguous', plugins: ['typescript', 'jsx'] });
+            syntaxCheck: (text, _rel, absolute) => {
+              validateSource(absolute, text);
             },
           });
           if (!batch.ok) return rpcError(id, batch.code, batch.message, batch.data);
@@ -2396,7 +2465,7 @@ function workspaceDigest(rootDir: string): string {
             });
           }
           try {
-            parser.parse(newSource, { sourceType: 'unambiguous', plugins: ['typescript', 'jsx'] });
+            validateSource(resolved, newSource);
           } catch (err: any) {
             return rpcError(id, ERR_SYNTAX, `SYNTAX_ERROR: pre-flight parse failed: ${err.message}`);
           }
@@ -2444,7 +2513,7 @@ function workspaceDigest(rootDir: string): string {
           }
           text = patchedHunks.text;
           try {
-            parser.parse(text, { sourceType: 'unambiguous', plugins: ['typescript', 'jsx'] });
+            validateSource(resolved, text);
           } catch (err: any) {
             return rpcError(id, ERR_SYNTAX, `SYNTAX_ERROR: pre-flight parse failed: ${err.message}`);
           }
@@ -2563,13 +2632,13 @@ function workspaceDigest(rootDir: string): string {
           if (expectedVersion !== currentVersion) {
             return rpcError(id, ERR_CONFLICT, 'CONFLICT_DETECTED: version mismatch on symbol edit');
           }
-          const range = extractSymbolRange(current, symbol);
+          const range = extractSymbol(current, symbol);
           if (!range) {
             return rpcError(id, ERR_RESOURCE_NOT_FOUND, `RESOURCE_NOT_FOUND: symbol ${JSON.stringify(symbol)} not found`);
           }
           const patched = replaceLinesAt(current, range.startLine, range.endLine, newSource);
           try {
-            parser.parse(patched, { sourceType: 'unambiguous', plugins: ['typescript', 'jsx'] });
+            validateSource(resolved, patched);
           } catch (err: any) {
             return rpcError(id, ERR_SYNTAX, `SYNTAX_ERROR: pre-flight parse failed: ${err.message}`);
           }
@@ -2750,6 +2819,9 @@ function workspaceDigest(rootDir: string): string {
     // §2.6: the plugin forwards build/HMR failures the dev server already observes.
     recordDiagnostic,
     reactVersion: runtimeVersion,
+    ...(profile.framework === 'vue' ? { vueVersion: runtimeVersion } : {}),
+    ...(profile.framework === 'solid' ? { solidVersion: runtimeVersion } : {}),
+    ...(profile.framework === 'angular' ? { angularVersion: runtimeVersion } : {}),
     ...(profile.framework === 'react' ? {} : { [`${profile.framework}Version`]: runtimeVersion }),
   };
 }
