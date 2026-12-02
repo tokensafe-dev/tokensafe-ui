@@ -377,10 +377,20 @@ ${options.extraFunctions || ''}
     try { emit('snapshot', buildSnapshot()); } catch (e) {}
   };
 
+  // Debounce with a hard max-wait: a page that mutates faster than the 150 ms
+  // quiet window (animations, timers) would otherwise never emit a snapshot.
   var snapshotTimer = null;
+  var snapshotDeadline = 0;
   var scheduleSnapshot = function () {
+    var now = Date.now();
+    if (!snapshotDeadline) snapshotDeadline = now + 1000;
     if (snapshotTimer) clearTimeout(snapshotTimer);
-    snapshotTimer = setTimeout(sendSnapshot, 150);
+    var wait = Math.min(150, Math.max(0, snapshotDeadline - now));
+    snapshotTimer = setTimeout(function () {
+      snapshotTimer = null;
+      snapshotDeadline = 0;
+      sendSnapshot();
+    }, wait);
   };
 
   window.${options.globalName} = {

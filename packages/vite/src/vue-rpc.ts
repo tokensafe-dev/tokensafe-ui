@@ -421,6 +421,9 @@ export function createVueOumvController(options: VueRpcOptions) {
   // even when the root is reached through a symlink (macOS /var → /private/var).
   const rootDir = getCanonicalWorkspaceRoot(options.rootDir);
   const { server } = options;
+  // §4.1: a watcher event is the precise invalidation for the digest cache; the
+  // 500 ms TTL only covers events the watcher missed.
+  server?.watcher?.on?.('all', () => invalidateWorkspaceDigest(rootDir));
   const readOnly = options.readOnly === true;
   // Wire 1.8.0: advertised per handshake, and only while a page is attached — a
   // bridge with no page cannot answer the probe, so promising it then would be a
@@ -792,12 +795,40 @@ const DIGEST_SKIP_DIRS = new Set([
   '.cache', '.turbo', '.output',
 ]);
 
+/** .gitignore names a walker may skip without a full pattern engine (dirs/files). */
+function digestIgnoredNames(rootDir: string): Set<string> {
+  const names = new Set<string>();
+  try {
+    const text = fs.readFileSync(path.join(rootDir, '.gitignore'), 'utf-8');
+    for (const raw of text.split(/\r?\n/)) {
+      const line = raw.trim();
+      if (!line || line.startsWith('#') || line.startsWith('!')) continue;
+      if (/[*?[\]]/.test(line)) continue;
+      const name = line.replace(/\/+$/, '');
+      if (name && !name.includes('/')) names.add(name);
+    }
+  } catch {}
+  return names;
+}
+
 /**
  * §4.1 result versioning (wire 1.6.0): sha256 over the workspace inventory
- * (relative path, size, mtime). Recomputed per call — a cached token would
- * defeat the freshness check it exists for.
+ * (relative path, size, mtime). The walk is cached until the dev server's
+ * watcher reports a change (or 500 ms pass, for a watcher that missed one):
+ * recomputing a whole monorepo per observe put the walk on the event loop.
  */
+const DIGEST_CACHE_TTL_MS = 500;
+const digestCache = new Map<string, { at: number; token: string }>();
+
+/** Drops the cached digest for a workspace (called for every watcher event). */
+function invalidateWorkspaceDigest(rootDir: string): void {
+  digestCache.delete(rootDir);
+}
+
 function workspaceDigest(rootDir: string): string {
+  const cached = digestCache.get(rootDir);
+  if (cached && Date.now() - cached.at < DIGEST_CACHE_TTL_MS) return cached.token;
+  const ignored = digestIgnoredNames(rootDir);
   const entries: string[] = [];
   const walk = (dir: string): void => {
     let children: fs.Dirent[];
@@ -807,6 +838,7 @@ function workspaceDigest(rootDir: string): string {
       return;
     }
     for (const child of children) {
+      if (ignored.has(child.name)) continue;
       const full = path.join(dir, child.name);
       if (child.isDirectory()) {
         if (!DIGEST_SKIP_DIRS.has(child.name)) walk(full);
@@ -826,7 +858,9 @@ function workspaceDigest(rootDir: string): string {
   };
   walk(rootDir);
   entries.sort();
-  return 'sha256:' + crypto.createHash('sha256').update(entries.join('\n')).digest('hex');
+  const token = 'sha256:' + crypto.createHash('sha256').update(entries.join('\n')).digest('hex');
+  digestCache.set(rootDir, { at: Date.now(), token });
+  return token;
 }
   const SESSION_TTL_SECONDS = 3600;
   // §3.2 (wire 1.8.0): default per-session request budget (tighter only).
