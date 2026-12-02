@@ -1122,11 +1122,11 @@ function workspaceDigest(rootDir: string): string {
           const [majorRaw, minorRaw] = requestedVersion.split('.');
           const major = Number(majorRaw);
           const minor = Number(minorRaw);
-          if (!Number.isInteger(major) || !Number.isInteger(minor) || major !== 1 || minor > 8) {
+          if (!Number.isInteger(major) || !Number.isInteger(minor) || major !== 1 || minor > 9) {
             return rpcError(
               id,
               ERR_UNSUPPORTED,
-              `UNSUPPORTED_CAPABILITY: protocol version ${requestedVersion} (this runtime serves 1.8.0)`,
+              `UNSUPPORTED_CAPABILITY: protocol version ${requestedVersion} (this runtime serves 1.9.0)`,
             );
           }
         }
@@ -1191,8 +1191,8 @@ function workspaceDigest(rootDir: string): string {
           }
         }
         return rpcSuccess(id, {
-          protocolVersion: '1.8.0',
-          negotiatedVersion: requestedVersion || '1.8.0',
+          protocolVersion: '1.9.0',
+          negotiatedVersion: requestedVersion || '1.9.0',
           profile: 'frontend',
           sessionId,
           ttlSeconds: grantedTtl,

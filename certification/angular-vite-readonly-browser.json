@@ -1,7 +1,7 @@
 {
   "adapterName": "frontend/angular",
   "framework": "angular",
-  "specVersion": "1.8.0",
+  "specVersion": "1.9.0",
   "fixtureVersion": 28,
   "total": 44,
   "passed": 44,
@@ -249,7 +249,7 @@
       "status": "passed"
     }
   ],
-  "generatedAt": "2026-12-02T12:45:35.146Z",
+  "generatedAt": "2026-12-02T13:01:51.529Z",
   "environment": {
     "transport": "http",
     "profile": "frontend",

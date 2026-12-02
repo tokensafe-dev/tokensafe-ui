@@ -1,7 +1,7 @@
 {
   "adapterName": "frontend/solid",
   "framework": "solid",
-  "specVersion": "1.8.0",
+  "specVersion": "1.9.0",
   "fixtureVersion": 28,
   "total": 44,
   "passed": 44,
@@ -249,7 +249,7 @@
       "status": "passed"
     }
   ],
-  "generatedAt": "2026-12-02T12:02:32.559Z",
+  "generatedAt": "2026-12-02T13:01:27.523Z",
   "environment": {
     "transport": "http",
     "profile": "frontend",
