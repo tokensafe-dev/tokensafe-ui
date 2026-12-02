@@ -768,7 +768,9 @@ export function createReactAdapter(config: ReactAdapterConfig = {}) {
         if (fs.existsSync(resolved)) {
           source = fs.readFileSync(resolved, 'utf-8');
         } else {
-          source = `// React Component: ${compId}\nexport function ${comp?.name || 'Component'}() {\n  return <div>${compId}</div>;\n}\n`;
+          // Never invent source: an agent that asked for L3 must be able to tell
+          // "this file does not exist" from real component code (audit Low).
+          source = `// [TokenSafe: source unavailable — ${relPath} does not exist in the workspace]\n`;
         }
 
         const lines = source.split('\n');
