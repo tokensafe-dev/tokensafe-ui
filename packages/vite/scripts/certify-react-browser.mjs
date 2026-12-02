@@ -18,8 +18,9 @@ import crypto from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
+import { createRequire } from 'node:module';
+import { pathToFileURL } from 'node:url';
 import { chromium } from 'playwright-core';
-import { createServer } from 'vite';
 
 const arg = (name, fallback) => {
   const index = process.argv.indexOf(name);
@@ -27,6 +28,15 @@ const arg = (name, fallback) => {
 };
 
 const root = fs.existsSync(arg('--root', '')) ? fs.realpathSync(path.resolve(arg('--root', ''))) : path.resolve(arg('--root', ''));
+
+// Certify the Vite the APP ships, not this monorepo's dev copy: the React app
+// runs Vite 7 while the workspace itself still tests on Vite 6.
+const appRequire = createRequire(path.join(root, 'package.json'));
+const appViteEntry = appRequire.resolve('vite');
+const appViteVersion = JSON.parse(fs.readFileSync(appRequire.resolve('vite/package.json'), 'utf-8')).version;
+const appReactVersion = JSON.parse(fs.readFileSync(appRequire.resolve('react/package.json'), 'utf-8')).version;
+process.env.TOKENSAFE_UI_VITE_VERSION = appViteVersion;
+const { createServer } = await import(pathToFileURL(appViteEntry).href);
 const reportPath = path.resolve(arg('--report', 'certification/react-vite-browser.json'));
 const certifyPath = path.resolve(arg('--certify', '../agent-oumv/packages/conformance/dist/cli/certify.js'));
 const fixturesPath = path.resolve(
@@ -207,7 +217,8 @@ try {
       ...(report.environment || {}),
       transport: 'http',
       browser: `${browserChannel} (headless)`,
-      vite: server.config?.plugins?.length ? 'dev server via vite createServer' : 'unknown',
+      vite: `vite ${appViteVersion} via createServer`,
+      react: appReactVersion,
       ...(readOnly ? { readOnly: true } : {}),
       note: readOnly
         ? 'real browser tab connected with the §8.5 profile: the writing methods are absent and the read-only-* cases prove it'

@@ -439,14 +439,15 @@
       "status": "passed"
     }
   ],
-  "generatedAt": "2026-12-02T12:02:12.358Z",
+  "generatedAt": "2026-12-02T12:22:53.046Z",
   "environment": {
     "transport": "http",
     "profile": "frontend",
     "browser": "chrome (headless)",
     "discovery": "registry",
     "node": "v22.16.0",
-    "vite": "dev server via vite createServer",
+    "vite": "vite 7.3.8 via createServer",
+    "react": "19.3.1",
     "note": "real browser tab connected: verify dispatches synthetic events and L4 traces come from the bridge"
   }
 }

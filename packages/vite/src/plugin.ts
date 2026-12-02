@@ -1,5 +1,8 @@
 import type { Plugin, ResolvedConfig, ViteDevServer } from 'vite';
-import { version as viteVersion } from 'vite';
+import { version as installedViteVersion } from 'vite';
+
+/** The certified app may run a different Vite major than this package's dev copy. */
+const viteVersion = process.env.TOKENSAFE_UI_VITE_VERSION || installedViteVersion;
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
