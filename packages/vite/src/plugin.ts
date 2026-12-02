@@ -1,4 +1,5 @@
 import type { Plugin, ResolvedConfig, ViteDevServer } from 'vite';
+import { version as viteVersion } from 'vite';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -9,6 +10,73 @@ import type { ComponentPatch } from '@tokensafe-ui/patcher';
 // A React/Vue app must never evaluate solid-js just because it imports this plugin.
 const loadNativeCore = () => import('@tokensafe-ui/core');
 const loadNativePatcher = () => import('@tokensafe-ui/patcher');
+
+/** Major of a semver string; 0 when it cannot be parsed. */
+export function viteMajorOf(version: string): number {
+  const major = Number(String(version || '').split('.')[0]);
+  return Number.isFinite(major) ? major : 0;
+}
+
+/** The peer range is ^5.0.0 || ^6.0.0; anything else is untested, not silently OK. */
+export function viteMajorSupported(version: string): boolean {
+  const major = viteMajorOf(version);
+  return major >= 5 && major <= 6;
+}
+
+/** Asks the page for a fresh snapshot build; falls back to the cached one. */
+export function createFreshSnapshotRequester(
+  server: { ws: { on(event: string, handler: (data: any) => void): void; send(message: any): void } },
+  getCached: () => string,
+  hasEmitted: () => boolean,
+  tabId: () => string | undefined,
+  timeoutMs = 150,
+): () => Promise<string> {
+  const pending = new Map<string, (snapshot: string) => void>();
+  let seq = 0;
+  const resolve = (data: any) => {
+    if (!data || typeof data.requestId !== 'string') return;
+    const done = pending.get(data.requestId);
+    if (!done) return;
+    pending.delete(data.requestId);
+    if (typeof data.snapshot === 'string') done(data.snapshot);
+  };
+  server.ws.on('tokensafe-ui:observe-res', resolve);
+  server.ws.on('agent-dom:observe-res', resolve);
+
+  return () => {
+    if (!hasEmitted()) return Promise.resolve(getCached());
+    const requestId = `snap-${++seq}`;
+    return new Promise<string>((done) => {
+      const timer = setTimeout(() => {
+        pending.delete(requestId);
+        done(getCached());
+      }, timeoutMs);
+      pending.set(requestId, (snapshot) => {
+        clearTimeout(timer);
+        done(snapshot);
+      });
+      const data: any = { kind: 'observe', requestId };
+      const target = tabId();
+      if (target) data.tabId = target;
+      for (const event of ['agent-dom:observe', 'tokensafe-ui:observe']) {
+        try {
+          server.ws.send({ type: 'custom', event, data });
+        } catch {}
+      }
+    });
+  };
+}
+
+/** Warn once when the host runs a Vite major the plugin was never certified against. */
+export function warnUnsupportedVite(version: string, config?: { logger?: { warn?: (msg: string) => void } }): boolean {
+  if (viteMajorSupported(version)) return false;
+  const message = `[tokensafe-ui] Vite ${version} is outside the tested range (5.x–6.x). ` +
+    'The plugin still loads, but dev-server hooks may differ; pin vite ^5 || ^6 if anything misbehaves.';
+  const logger = config && config.logger;
+  if (logger && typeof logger.warn === 'function') logger.warn(message);
+  else console.warn(message);
+  return true;
+}
 import {
   REACT_BRIDGE_PUBLIC_PATH,
   REACT_BRIDGE_VIRTUAL_ID,
@@ -177,6 +245,8 @@ export function tokensafeUi(options: TokensafeUiPluginOptions = {}): Plugin {
   const requireAuth = options.requireAuth ?? true;
   const readOnly = options.readOnly === true;
   let latestLiveSnapshot = 'view: empty\nelements: []';
+  let latestSnapshotTabId: string | undefined;
+  let snapshotSeen = false;
   let resolvedMode: 'tokensafe-ui' | 'react' | 'vue' | 'solid' | 'angular' = resolveFrameworkMode(process.cwd(), options.framework);
   let isServeCommand = true;
 
@@ -204,6 +274,9 @@ export function tokensafeUi(options: TokensafeUiPluginOptions = {}): Plugin {
     configResolved(config: ResolvedConfig) {
       isServeCommand = config.command === 'serve';
       resolvedMode = resolveFrameworkMode(config.root || process.cwd(), options.framework);
+      if (isServeCommand) {
+        warnUnsupportedVite(viteVersion, config as any);
+      }
     },
 
     resolveId(id: string) {
@@ -549,10 +622,22 @@ export function tokensafeUi(options: TokensafeUiPluginOptions = {}): Plugin {
       const handleSnapshot = (data: any) => {
         if (data && typeof data.snapshot === 'string') {
           latestLiveSnapshot = data.snapshot;
+          if (typeof data.tabId === 'string' && data.tabId) latestSnapshotTabId = data.tabId;
+          snapshotSeen = true;
         }
       };
       server.ws.on('tokensafe-ui:snapshot', handleSnapshot);
       server.ws.on('agent-dom:snapshot', handleSnapshot);
+
+      // A debounced snapshot is up to 150 ms old; an observe must not answer with
+      // the tree from before the last commit. Ask the page for a fresh build and
+      // fall back to the cached one if no tab answers quickly.
+      const requestFreshSnapshot = createFreshSnapshotRequester(
+        server,
+        () => latestLiveSnapshot,
+        () => snapshotSeen,
+        () => latestSnapshotTabId,
+      );
 
       // The in-page native bridge talks over Vite's HMR socket, never this
       // endpoint, so the Host check always applies here; agent calls still need
@@ -658,18 +743,22 @@ export function tokensafeUi(options: TokensafeUiPluginOptions = {}): Plugin {
                   activeComponentsCount: core.activeInstances.size,
                 };
 
+                // A snapshot read must reflect the last commit, not the last
+                // debounced broadcast: ask the page for a fresh build.
+                const liveSnapshot = await requestFreshSnapshot();
+
                 if (level === 'L0') {
                   resultData.summary = `tokensafe-ui active (${core.activeInstances.size} components registered)`;
                   resultData.componentIds = Array.from(core.activeInstances.keys());
                 } else if (level === 'L1') {
-                  resultData.snapshot = latestLiveSnapshot;
+                  resultData.snapshot = liveSnapshot;
                   resultData.components = Array.from(core.activeInstances.entries()).map(([id, inst]) => ({
                     id,
                     state: inst.state,
                     signals: Object.keys(inst.signals || {}),
                   }));
                 } else {
-                  resultData.snapshot = latestLiveSnapshot;
+                  resultData.snapshot = liveSnapshot;
                   resultData.components = Array.from(core.activeInstances.entries()).map(([id, inst]) => ({
                     id,
                     state: inst.state,
@@ -794,9 +883,10 @@ export function tokensafeUi(options: TokensafeUiPluginOptions = {}): Plugin {
 
               case 'get_snapshot':
               case 'observe': {
+                const snapshot = await requestFreshSnapshot();
                 res.end(
                   JSON.stringify({
-                    result: { snapshot: latestLiveSnapshot, payload: latestLiveSnapshot },
+                    result: { snapshot: snapshot, payload: snapshot },
                   })
                 );
                 break;
