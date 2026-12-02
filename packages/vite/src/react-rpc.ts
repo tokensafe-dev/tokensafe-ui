@@ -882,6 +882,37 @@ export function createReactOumvController(options: ReactRpcOptions) {
  */
 const idempotencyCache = new Map<string, Record<string, unknown>>();
 
+/** Bounded session/rate/idempotency state (audit Low): a long-lived dev server
+ * must not grow these maps once per handshake or once per keyed edit. */
+const MAX_SESSIONS = 512;
+const MAX_IDEMPOTENCY_ENTRIES = 256;
+
+function pruneSessions(): void {
+  const now = Date.now();
+  for (const [id, expiresAt] of sessions) {
+    if (now > expiresAt) {
+      sessions.delete(id);
+      rateBudgets.delete(id);
+    }
+  }
+  while (sessions.size > MAX_SESSIONS) {
+    const oldest = sessions.keys().next().value as string | undefined;
+    if (!oldest) break;
+    sessions.delete(oldest);
+    rateBudgets.delete(oldest);
+  }
+}
+
+function rememberIdempotentResult(scope: string, payload: Record<string, unknown>): void {
+  idempotencyCache.set(scope, payload);
+  while (idempotencyCache.size > MAX_IDEMPOTENCY_ENTRIES) {
+    const oldest = idempotencyCache.keys().next().value as string | undefined;
+    if (!oldest) break;
+    idempotencyCache.delete(oldest);
+  }
+}
+
+
 /** §4.1 result versioning: skip-list for the workspace inventory walk. */
 const DIGEST_SKIP_DIRS = new Set([
   'node_modules', 'dist', 'build', '.git', '.tokensafe', '.oumv', 'coverage', '.next',
@@ -1070,6 +1101,7 @@ function workspaceDigest(rootDir: string): string {
         const rawTtl = Number(params?.sessionTtlSeconds);
         const grantedTtl =
           Number.isFinite(rawTtl) && rawTtl > 0 ? Math.min(Math.max(Math.floor(rawTtl), 1), 86400) : SESSION_TTL_SECONDS;
+        pruneSessions();
         sessions.set(sessionId, Date.now() + grantedTtl * 1000);
         // Wire 1.8.0: the client may ask for a stricter budget; it can never loosen
         // the default, and the granted value is what it may rely on.
@@ -2207,7 +2239,7 @@ function workspaceDigest(rootDir: string): string {
           return rpcSuccess(id, idempotencyCache.get(editIdempotencyScope) as Record<string, unknown>);
         }
         const editRespond = (payload: Record<string, unknown>) => {
-          if (editIdempotencyKey) idempotencyCache.set(editIdempotencyScope, payload);
+          if (editIdempotencyKey) rememberIdempotentResult(editIdempotencyScope, payload);
           return rpcSuccess(id, payload);
         };
         if (isMutateDisabled(rootDir)) {

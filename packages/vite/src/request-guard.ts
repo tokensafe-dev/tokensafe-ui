@@ -138,6 +138,10 @@ export function createOumvRequestGuard(options: OumvRequestGuardOptions = {}): O
     }
 
     let corsOrigin: string | undefined;
+    // How an accepted cross-origin request earned its trust: a loopback origin
+    // is accepted by default, an allowlist entry explicitly. Sec-Fetch-Site
+    // separates the two (audit Low: any localhost port used to be trusted).
+    let originTrust: 'same' | 'loopback' | 'allowlist' = 'same';
     const originHeader = headerValue(headers, 'origin');
     if (originHeader !== undefined) {
       if (originHeader.trim().toLowerCase() === 'null') {
@@ -153,14 +157,33 @@ export function createOumvRequestGuard(options: OumvRequestGuardOptions = {}): O
       const isHttp = url.protocol === 'http:' || url.protocol === 'https:';
       const sameOrigin = isHttp && host !== null && url.host.toLowerCase() === host.host;
       if (!sameOrigin) {
-        if (isHttp && isLoopbackHostname(url.hostname)) {
+        if (allowedOrigins.has(origin)) {
+          // An explicit entry wins over the implicit loopback allowance, so a
+          // cross-site request from an allowlisted origin is still served.
           corsOrigin = url.origin;
-        } else if (allowedOrigins.has(origin)) {
+          originTrust = 'allowlist';
+        } else if (isHttp && isLoopbackHostname(url.hostname)) {
           corsOrigin = url.origin;
+          originTrust = 'loopback';
         } else {
           return { allowed: false, reason: `Origin ${url.origin} is not allowed`, code: 'origin_not_allowed' };
         }
       }
+    }
+
+    // A browser that labels the request cross-site must prove the origin is
+    // explicitly trusted: the implicit "any loopback port" allowance is not
+    // enough for a cross-site page. Header-less agents are unaffected.
+    if (
+      originHeader !== undefined &&
+      originTrust === 'loopback' &&
+      (headerValue(headers, 'sec-fetch-site') || '').trim().toLowerCase() === 'cross-site'
+    ) {
+      return {
+        allowed: false,
+        reason: 'cross-site request from a loopback origin; add it to OUMV_ALLOWED_ORIGINS',
+        code: 'origin_not_allowed',
+      };
     }
 
     // DNS rebinding: without a required token the Host must be one we serve.

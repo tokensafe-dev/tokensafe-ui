@@ -1,3 +1,5 @@
+import { timingSafeEqual } from 'node:crypto';
+
 /**
  * OUMV §12 session token handed to a dev server through the environment.
  *
@@ -31,4 +33,20 @@ export function presentedOumvSessionToken(req: { headers?: Record<string, unknow
     return authorization.slice(7).trim();
   }
   return '';
+}
+
+/**
+ * Constant-time token comparison (audit Low): a plain `!==` leaks the matching
+ * prefix length through timing. A length mismatch still performs one comparison
+ * so the two paths cost the same.
+ */
+export function oumvTokensMatch(provided: string, expected: string): boolean {
+  if (!provided || !expected) return false;
+  const left = Buffer.from(provided, 'utf-8');
+  const right = Buffer.from(expected, 'utf-8');
+  if (left.length !== right.length) {
+    timingSafeEqual(left, left);
+    return false;
+  }
+  return timingSafeEqual(left, right);
 }

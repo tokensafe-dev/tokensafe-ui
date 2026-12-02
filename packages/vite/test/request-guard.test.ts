@@ -54,6 +54,20 @@ describe('createOumvRequestGuard', () => {
     expect(authGuard.check({ headers: { host: 'localhost:5173', origin: EVIL } }).allowed).toBe(false);
   });
 
+  it('refuses a loopback origin that the browser labels cross-site, unless allowlisted', () => {
+    const crossSite = { host: 'localhost:5173', origin: 'http://127.0.0.1:3000', 'sec-fetch-site': 'cross-site' };
+    expect(check(crossSite)).toEqual({
+      allowed: false,
+      reason: 'cross-site request from a loopback origin; add it to OUMV_ALLOWED_ORIGINS',
+      code: 'origin_not_allowed',
+    });
+    // Same-origin and same-site tabs are unaffected; allowlisted origins stay trusted.
+    expect(check({ ...crossSite, origin: 'http://localhost:5173' }).allowed).toBe(true);
+    expect(check({ ...crossSite, 'sec-fetch-site': 'same-site' }).allowed).toBe(true);
+    const allow = createOumvRequestGuard({ allowedOrigins: ['http://127.0.0.1:3000'], env: {} });
+    expect(allow.check({ headers: crossSite }).allowed).toBe(true);
+  });
+
   it('honours the allowlists from options and environment', () => {
     const allow = createOumvRequestGuard({
       allowedOrigins: ['https://tools.example.com/'],

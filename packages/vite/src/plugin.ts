@@ -106,7 +106,7 @@ import {
 } from './vue-bridge.js';
 import { createVueOumvController } from './vue-rpc.js';
 import { attachStreamTransports } from './streams.js';
-import { presentedOumvSessionToken, resolveOumvSessionToken } from './session-token.js';
+import { oumvTokensMatch, presentedOumvSessionToken, resolveOumvSessionToken } from './session-token.js';
 import { isReadOnlyAbsentMethod } from './read-only.js';
 import {
   clearWorkspaceRuntimeDescriptor,
@@ -377,9 +377,10 @@ export function tokensafeUi(options: TokensafeUiPluginOptions = {}): Plugin {
       // A wrong token is always refused; a missing one only when auth is required.
       const isAuthorized = (req: any): boolean => {
         const providedToken = presentedOumvSessionToken(req);
+        const tokenMatches = oumvTokensMatch(providedToken, sessionToken);
         return !(
-          (requireAuth && providedToken !== sessionToken) ||
-          (providedToken && providedToken !== sessionToken)
+          (requireAuth && !tokenMatches) ||
+          (Boolean(providedToken) && !tokenMatches)
         );
       };
       const denyUnauthorized = (res: any): void => {
