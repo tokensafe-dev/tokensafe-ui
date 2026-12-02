@@ -2,7 +2,7 @@
   "adapterName": "frontend/angular",
   "framework": "angular",
   "specVersion": "1.8.0",
-  "fixtureVersion": 27,
+  "fixtureVersion": 28,
   "total": 82,
   "passed": 82,
   "failed": 0,
@@ -439,7 +439,7 @@
       "status": "passed"
     }
   ],
-  "generatedAt": "2026-12-02T09:54:05.230Z",
+  "generatedAt": "2026-12-02T12:03:10.315Z",
   "environment": {
     "transport": "http",
     "profile": "frontend",

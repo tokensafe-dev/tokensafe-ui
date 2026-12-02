@@ -2,7 +2,7 @@
   "adapterName": "frontend/react",
   "framework": "react",
   "specVersion": "1.8.0",
-  "fixtureVersion": 27,
+  "fixtureVersion": 28,
   "total": 82,
   "passed": 82,
   "failed": 0,
@@ -439,7 +439,7 @@
       "status": "passed"
     }
   ],
-  "generatedAt": "2026-12-02T09:52:41.140Z",
+  "generatedAt": "2026-12-02T12:02:12.358Z",
   "environment": {
     "transport": "http",
     "profile": "frontend",
