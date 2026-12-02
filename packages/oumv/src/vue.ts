@@ -662,7 +662,8 @@ export function createVueAdapter(config: VueAdapterConfig = {}) {
         timings: { t_action_ms: Number(actionMs.toFixed(2)), t_total_ms: Number(total.toFixed(2)) },
         scope: {
           checked: [`${compId}:${params.action}`],
-          notExecuted: ['browser DOM events outside the in-memory adapter'],
+          dispatch: 'browser',
+        notExecuted: ['browser DOM events outside the in-memory adapter'],
           notSupported: [],
         },
       };

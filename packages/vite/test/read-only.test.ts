@@ -122,7 +122,7 @@ describe('OUMV §8.5 read-only deployment', () => {
 
     const hs = await controller.handleRpcPayload({ id: 1, method: 'oumv/handshake' });
     expect(hs.body.error).toBeUndefined();
-    expect(hs.body.result.protocolVersion).toBe('1.9.0');
+    expect(hs.body.result.protocolVersion).toBe('1.10.0');
     expect(hs.body.result.profile).toBe('frontend');
     expect(hs.body.result.capabilities.readOnly).toBe(true);
     expect(hs.body.result.capabilities.mutate).toBeUndefined();
