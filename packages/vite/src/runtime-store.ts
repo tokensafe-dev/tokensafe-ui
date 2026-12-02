@@ -67,10 +67,22 @@ function writeJsonDescriptorFile(
       return;
     }
     fs.mkdirSync(path.dirname(filePath), { recursive: true });
-    fs.writeFileSync(filePath, JSON.stringify(next, null, 2), 'utf-8');
+    // The descriptor carries the session token: create it 0600 and rename it into
+    // place, so there is no window where a partially written, world-readable file
+    // is visible (audit Low: write-then-chmod race).
+    const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
     try {
-      fs.chmodSync(filePath, 0o600);
-    } catch {}
+      fs.writeFileSync(tmpPath, JSON.stringify(next, null, 2), { encoding: 'utf-8', mode: 0o600 });
+      try {
+        fs.chmodSync(tmpPath, 0o600);
+      } catch {}
+      fs.renameSync(tmpPath, filePath);
+    } catch (err) {
+      try {
+        fs.rmSync(tmpPath, { force: true });
+      } catch {}
+      throw err;
+    }
   } catch {}
 }
 
