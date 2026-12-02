@@ -2,7 +2,7 @@
   "adapterName": "frontend/vue",
   "framework": "vue",
   "specVersion": "1.8.0",
-  "fixtureVersion": 27,
+  "fixtureVersion": 28,
   "total": 82,
   "passed": 82,
   "failed": 0,
@@ -439,7 +439,7 @@
       "status": "passed"
     }
   ],
-  "generatedAt": "2026-12-02T09:53:21.930Z",
+  "generatedAt": "2026-12-02T12:02:40.484Z",
   "environment": {
     "transport": "http",
     "profile": "frontend",

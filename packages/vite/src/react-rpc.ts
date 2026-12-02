@@ -2274,6 +2274,9 @@ function workspaceDigest(rootDir: string): string {
         }
         const editRespond = (payload: Record<string, unknown>) => {
           if (editIdempotencyKey) rememberIdempotentResult(editIdempotencyScope, payload);
+          // Our own write must not wait for the watcher event: the next observe
+          // has to see the post-edit inventory (revision v1.32 certification).
+          invalidateWorkspaceDigest(rootDir);
           return rpcSuccess(id, payload);
         };
         if (isMutateDisabled(rootDir)) {
