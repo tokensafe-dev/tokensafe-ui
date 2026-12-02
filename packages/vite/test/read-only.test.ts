@@ -8,6 +8,7 @@ import {
   createVueOumvController,
   tokensafeReact,
 } from '../src/index.js';
+import { rpcCall } from './helpers/rpc-call.js';
 
 // §8.5 read-only deployment: these methods are absent from the RPC registry.
 const ABSENT_METHODS = [
@@ -84,13 +85,13 @@ describe('OUMV §8.5 read-only deployment', () => {
     const controller = createReactOumvController({ rootDir: tmpDir, readOnly: true });
 
     for (const method of ABSENT_METHODS) {
-      const bare = await controller.handleRpcPayload({ id: method, method, params: {} });
+      const bare = await rpcCall(controller, { id: method, method, params: {} });
       expect(bare.body.error?.code).toBe(-32601);
       expect(bare.body.error?.code).not.toBe(-32007);
 
       // The registry check runs before session validation: a dead sessionId
       // must not turn absence into -32011.
-      const stale = await controller.handleRpcPayload({
+      const stale = await rpcCall(controller, {
         id: `${method}:stale`,
         method,
         params: {
@@ -109,7 +110,7 @@ describe('OUMV §8.5 read-only deployment', () => {
     // Control: the same stale session in the default read-write profile still
     // reports the session error, so the -32601 above is the absence check.
     const readWrite = createReactOumvController({ rootDir: tmpDir });
-    const staleReadWrite = await readWrite.handleRpcPayload({
+    const staleReadWrite = await rpcCall(readWrite, {
       id: 'rw-stale',
       method: 'oumv/applyEdit',
       params: { sessionId: 'sess-dead', path: 'src/App.tsx', mode: 'replace', replacement: 'x' },
@@ -120,9 +121,9 @@ describe('OUMV §8.5 read-only deployment', () => {
   it('React: handshake advertises readOnly and omits mutate/verify while reads still work', async () => {
     const controller = createReactOumvController({ rootDir: tmpDir, readOnly: true });
 
-    const hs = await controller.handleRpcPayload({ id: 1, method: 'oumv/handshake' });
+    const hs = await rpcCall(controller, { id: 1, method: 'oumv/handshake' });
     expect(hs.body.error).toBeUndefined();
-    expect(hs.body.result.protocolVersion).toBe('1.10.0');
+    expect(hs.body.result.protocolVersion).toBe('1.11.0');
     expect(hs.body.result.profile).toBe('frontend');
     expect(hs.body.result.capabilities.readOnly).toBe(true);
     expect(hs.body.result.capabilities.mutate).toBeUndefined();
@@ -133,31 +134,31 @@ describe('OUMV §8.5 read-only deployment', () => {
 
     const sessionId = hs.body.result.sessionId;
 
-    const l0 = await controller.handleRpcPayload({ id: 2, method: 'oumv/observe', params: { level: 'L0' } });
+    const l0 = await rpcCall(controller, { id: 2, method: 'oumv/observe', params: { level: 'L0' } });
     expect(l0.body.error).toBeUndefined();
     expect(l0.body.result.level).toBe('L0');
 
-    const l1 = await controller.handleRpcPayload({ id: 3, method: 'oumv/observe', params: { level: 'L1' } });
+    const l1 = await rpcCall(controller, { id: 3, method: 'oumv/observe', params: { level: 'L1' } });
     expect(l1.body.error).toBeUndefined();
     expect(l1.body.result.data.components.some((c: any) => c.name === 'App')).toBe(true);
 
-    const index = await controller.handleRpcPayload({ id: 4, method: 'oumv/index', params: { query: 'App' } });
+    const index = await rpcCall(controller, { id: 4, method: 'oumv/index', params: { query: 'App' } });
     expect(index.body.error).toBeUndefined();
 
-    const understand = await controller.handleRpcPayload({ id: 5, method: 'oumv/understand', params: { query: 'App' } });
+    const understand = await rpcCall(controller, { id: 5, method: 'oumv/understand', params: { query: 'App' } });
     expect(understand.body.error).toBeUndefined();
 
-    const source = await controller.handleRpcPayload({
+    const source = await rpcCall(controller, {
       id: 6,
       method: 'oumv/getSource',
       params: { path: 'src/App.tsx' },
     });
     expect(source.body.error).toBeUndefined();
 
-    const cancel = await controller.handleRpcPayload({ id: 7, method: 'oumv/cancel', params: { requestId: 'nope' } });
+    const cancel = await rpcCall(controller, { id: 7, method: 'oumv/cancel', params: { requestId: 'nope' } });
     expect(cancel.body.error).toBeUndefined();
 
-    const disconnect = await controller.handleRpcPayload({
+    const disconnect = await rpcCall(controller, {
       id: 8,
       method: 'oumv/disconnect',
       params: { sessionId },
@@ -166,7 +167,7 @@ describe('OUMV §8.5 read-only deployment', () => {
     expect(disconnect.body.result.closed).toBe(true);
 
     // Absence is per item inside a batch: the write is refused, the read is served.
-    const batch = await controller.handleRpcPayload([
+    const batch = await rpcCall(controller, [
       { id: 'b1', method: 'oumv/applyEdit', params: { path: 'src/App.tsx', mode: 'replace', replacement: 'x' } },
       { id: 'b2', method: 'oumv/observe', params: { level: 'L0' } },
     ]);
@@ -177,13 +178,13 @@ describe('OUMV §8.5 read-only deployment', () => {
   it('React: the default profile is unchanged (read-write, mutate/verify advertised)', async () => {
     const controller = createReactOumvController({ rootDir: tmpDir });
 
-    const hs = await controller.handleRpcPayload({ id: 1, method: 'oumv/handshake' });
+    const hs = await rpcCall(controller, { id: 1, method: 'oumv/handshake' });
     expect(hs.body.result.capabilities.readOnly).toBeUndefined();
     expect(hs.body.result.capabilities.mutate.occ).toBe(true);
     expect(hs.body.result.capabilities.verify.multiMetric).toBe(true);
 
     const source = fs.readFileSync(path.join(tmpDir, 'src', 'App.tsx'), 'utf-8');
-    const applied = await controller.handleRpcPayload({
+    const applied = await rpcCall(controller, {
       id: 2,
       method: 'oumv/applyEdit',
       params: {
@@ -200,27 +201,27 @@ describe('OUMV §8.5 read-only deployment', () => {
   it('Vue: drops the mutating methods, keeps the read surface and advertises readOnly', async () => {
     const controller = createVueOumvController({ rootDir: tmpDir, readOnly: true });
 
-    const hs = await controller.handleRpcPayload({ id: 1, method: 'oumv/handshake' });
+    const hs = await rpcCall(controller, { id: 1, method: 'oumv/handshake' });
     expect(hs.body.result.capabilities.readOnly).toBe(true);
     expect(hs.body.result.capabilities.mutate).toBeUndefined();
     expect(hs.body.result.capabilities.verify).toBeUndefined();
 
     for (const method of ABSENT_METHODS) {
-      const res = await controller.handleRpcPayload({ id: method, method, params: { sessionId: 'sess-dead' } });
+      const res = await rpcCall(controller, { id: method, method, params: { sessionId: 'sess-dead' } });
       expect(res.body.error?.code).toBe(-32601);
       expect(res.body.error?.code).not.toBe(-32011);
       expect(res.body.error?.code).not.toBe(-32007);
     }
 
-    const l0 = await controller.handleRpcPayload({ id: 2, method: 'oumv/observe', params: { level: 'L0' } });
+    const l0 = await rpcCall(controller, { id: 2, method: 'oumv/observe', params: { level: 'L0' } });
     expect(l0.body.error).toBeUndefined();
     expect(l0.body.result.level).toBe('L0');
 
-    const index = await controller.handleRpcPayload({ id: 3, method: 'oumv/index', params: { query: 'App' } });
+    const index = await rpcCall(controller, { id: 3, method: 'oumv/index', params: { query: 'App' } });
     expect(index.body.error).toBeUndefined();
 
     const readWrite = createVueOumvController({ rootDir: tmpDir });
-    const rwHs = await readWrite.handleRpcPayload({ id: 4, method: 'oumv/handshake' });
+    const rwHs = await rpcCall(readWrite, { id: 4, method: 'oumv/handshake' });
     expect(rwHs.body.result.capabilities.readOnly).toBeUndefined();
     expect(rwHs.body.result.capabilities.mutate.occ).toBe(true);
   });

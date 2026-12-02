@@ -714,8 +714,8 @@ export function tokensafeUi(options: TokensafeUiPluginOptions = {}): Plugin {
                     jsonrpc: '2.0',
                     id: payload.id ?? 1,
                     result: {
-                      protocolVersion: '1.10.0',
-                      negotiatedVersion: String((payload.params && payload.params.protocolVersion) || '1.10.0'),
+                      protocolVersion: '1.11.0',
+                      negotiatedVersion: String((payload.params && payload.params.protocolVersion) || '1.11.0'),
                       profile: 'frontend',
                       runtimeInfo: {
                         name: 'tokensafe-ui',
@@ -1125,6 +1125,8 @@ export function tokensafeUi(options: TokensafeUiPluginOptions = {}): Plugin {
           version: '0.1.19',
           url: `${scheme}://localhost:${port}/__oumv/rpc`,
           sessionToken,
+          // Canonical name (wire 1.11.0); the legacy field stays for one MINOR.
+          authToken: sessionToken,
           capabilities: {
             observeLevels: ['L0', 'L1', 'L2'],
             causality: true,

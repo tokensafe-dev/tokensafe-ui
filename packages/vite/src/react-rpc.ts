@@ -478,6 +478,10 @@ export function createReactOumvController(options: ReactRpcOptions) {
   const channel: BridgeChannel | undefined =
     options.channel ?? (server ? serverWsChannel(server) : undefined);
   const readOnly = options.readOnly === true;
+  // Wire 1.11.0: handshake sessions are bound to the configured auth token.
+  const credentialBinding = options.sessionToken
+    ? crypto.createHash('sha256').update(options.sessionToken).digest('hex')
+    : '';
   const profile = options.profile ?? REACT_RUNTIME_PROFILE;
   const runtimeVersion = readFrameworkVersion(rootDir, profile);
   // Angular components are classes, not JSX functions: its profile supplies a
@@ -874,6 +878,8 @@ export function createReactOumvController(options: ReactRpcOptions) {
   });
 
   const sessions = new Map<string, number>();
+  /** Wire 1.11.0: sessionId -> sha256 of the auth token it was issued to. */
+  const sessionBindings = new Map<string, string>();
 
   /**
    * §3.2 (wire 1.8.0): per-session request budget -> {limit, windowStart, used}.
@@ -897,6 +903,7 @@ function pruneSessions(): void {
   for (const [id, expiresAt] of sessions) {
     if (now > expiresAt) {
       sessions.delete(id);
+      sessionBindings.delete(id);
       rateBudgets.delete(id);
     }
   }
@@ -904,6 +911,7 @@ function pruneSessions(): void {
     const oldest = sessions.keys().next().value as string | undefined;
     if (!oldest) break;
     sessions.delete(oldest);
+    sessionBindings.delete(oldest);
     rateBudgets.delete(oldest);
   }
 }
@@ -1085,16 +1093,28 @@ function workspaceDigest(rootDir: string): string {
       return rpcError(id, ERR_METHOD_NOT_FOUND, `Method not found: ${method}`);
     }
 
-    // Spec §3: a supplied sessionId must be live; an absent one means stateless.
+    // Wire 1.11.0: a metered runtime requires a handshake session on every call.
     if (method === 'oumv/disconnect') {
-      const closed = sessions.delete(String(params.sessionId || ''));
+      const closing = String(params.sessionId || '');
+      const closed = sessions.delete(closing);
+      sessionBindings.delete(closing);
       return rpcSuccess(id, { closed });
     }
-    if (method !== 'oumv/handshake' && method !== 'handshake' && params.sessionId) {
-      const expiresAt = sessions.get(String(params.sessionId));
-      if (!expiresAt || Date.now() > expiresAt) {
-        sessions.delete(String(params.sessionId));
-        rateBudgets.delete(String(params.sessionId));
+    if (method !== 'oumv/handshake' && method !== 'handshake') {
+      const sessionId = String(params.sessionId || '');
+      if (!sessionId) {
+        return rpcError(
+          id,
+          ERR_VALIDATION_FAILED,
+          'VALIDATION_FAILED: sessionId is required by a runtime that meters calls — run oumv/handshake first',
+          { reason: 'session_required' }
+        );
+      }
+      const expiresAt = sessions.get(sessionId);
+      if (!expiresAt || Date.now() > expiresAt || sessionBindings.get(sessionId) !== credentialBinding) {
+        sessions.delete(sessionId);
+        sessionBindings.delete(sessionId);
+        rateBudgets.delete(sessionId);
         return rpcError(
           id,
           ERR_VALIDATION_FAILED,
@@ -1132,11 +1152,11 @@ function workspaceDigest(rootDir: string): string {
           const [majorRaw, minorRaw] = requestedVersion.split('.');
           const major = Number(majorRaw);
           const minor = Number(minorRaw);
-          if (!Number.isInteger(major) || !Number.isInteger(minor) || major !== 1 || minor > 10) {
+          if (!Number.isInteger(major) || !Number.isInteger(minor) || major !== 1 || minor > 11) {
             return rpcError(
               id,
               ERR_UNSUPPORTED,
-              `UNSUPPORTED_CAPABILITY: protocol version ${requestedVersion} (this runtime serves 1.10.0)`,
+              `UNSUPPORTED_CAPABILITY: protocol version ${requestedVersion} (this runtime serves 1.11.0)`,
             );
           }
         }
@@ -1147,6 +1167,7 @@ function workspaceDigest(rootDir: string): string {
           Number.isFinite(rawTtl) && rawTtl > 0 ? Math.min(Math.max(Math.floor(rawTtl), 1), 86400) : SESSION_TTL_SECONDS;
         pruneSessions();
         sessions.set(sessionId, Date.now() + grantedTtl * 1000);
+        sessionBindings.set(sessionId, credentialBinding);
         // Wire 1.8.0: the client may ask for a stricter budget; it can never loosen
         // the default, and the granted value is what it may rely on.
         const rawLimit = Number(params?.rateLimitRequests);
@@ -1201,8 +1222,8 @@ function workspaceDigest(rootDir: string): string {
           }
         }
         return rpcSuccess(id, {
-          protocolVersion: '1.10.0',
-          negotiatedVersion: requestedVersion || '1.10.0',
+          protocolVersion: '1.11.0',
+          negotiatedVersion: requestedVersion || '1.11.0',
           profile: 'frontend',
           sessionId,
           ttlSeconds: grantedTtl,
@@ -2686,8 +2707,19 @@ function workspaceDigest(rootDir: string): string {
     return out;
   };
 
+  let adapterSessionId: string | undefined;
   const callAdapterMethod = async (method: string, params: any = {}) => {
-    const out = await handleRpcPayload({ id: 1, method, params });
+    let requestParams = params;
+    // Wire 1.11.0: the adapter convenience represents a real client, so it
+    // handshakes once and carries that session on every later call.
+    if (method !== 'oumv/handshake' && method !== 'oumv/disconnect' && !requestParams?.sessionId) {
+      if (!adapterSessionId) {
+        const session = await handleSingleRpc({ id: 'session', method: 'oumv/handshake', params: {} });
+        adapterSessionId = session.body?.result?.sessionId;
+      }
+      requestParams = { ...params, ...(adapterSessionId ? { sessionId: adapterSessionId } : {}) };
+    }
+    const out = await handleRpcPayload({ id: 1, method, params: requestParams });
     if (out.body?.error) {
       const err: any = new Error(`[${out.body.error.code}] ${out.body.error.message}`);
       err.code = out.body.error.code;

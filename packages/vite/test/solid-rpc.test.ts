@@ -9,6 +9,7 @@ import {
   getSolidBridgeClientCode,
   SOLID_BRIDGE_PUBLIC_PATH,
 } from '../src/index.js';
+import { rpcCall } from './helpers/rpc-call.js';
 
 describe('@tokensafe-ui/vite - Solid OUMV support', () => {
   let tmpDir: string;
@@ -67,9 +68,9 @@ export default function App() {
 
   it('serves the same JSON-RPC surface with the Solid runtime identity', async () => {
     const controller = createSolidOumvController({ rootDir: tmpDir });
-    const hs = await controller.handleRpcPayload({ id: 1, method: 'oumv/handshake' });
+    const hs = await rpcCall(controller, { id: 1, method: 'oumv/handshake' });
 
-    expect(hs.body.result.protocolVersion).toBe('1.10.0');
+    expect(hs.body.result.protocolVersion).toBe('1.11.0');
     expect(hs.body.result.runtimeInfo).toMatchObject({ name: 'solid', framework: 'Solid + Vite' });
     expect(hs.body.result.runtimeInfo.version).toBe('^1.9.20');
     expect(hs.body.result.capabilities.observe.levels).toEqual(['L0', 'L1', 'L2', 'L3', 'L4']);
@@ -93,12 +94,12 @@ export default function App() {
   it('reports Solid evidence and discovers components statically', async () => {
     const controller = createSolidOumvController({ rootDir: tmpDir });
 
-    const l0 = await controller.handleRpcPayload({ id: 2, method: 'oumv/observe', params: { level: 'L0' } });
+    const l0 = await rpcCall(controller, { id: 2, method: 'oumv/observe', params: { level: 'L0' } });
     expect(l0.body.result.data.framework).toBe('solid');
     expect(l0.body.result.data.evidence.sourceAdapter).toBe('tokensafe-ui-solid-vite');
     expect(l0.body.result.data.staticComponentsCount).toBeGreaterThanOrEqual(2);
 
-    const l1 = await controller.handleRpcPayload({
+    const l1 = await rpcCall(controller, {
       id: 3,
       method: 'oumv/observe',
       params: { level: 'L1', format: 'json' },

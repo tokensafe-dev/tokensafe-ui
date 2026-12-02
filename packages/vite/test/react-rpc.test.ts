@@ -10,6 +10,7 @@ import {
   createReactOumvController,
   getReactBridgeClientCode,
 } from '../src/index.js';
+import { rpcCall } from './helpers/rpc-call.js';
 
 describe('@tokensafe-ui/vite - React OUMV Support', () => {
   let tmpDir: string;
@@ -56,7 +57,7 @@ export default function App() {
     fs.writeFileSync(path.join(tmpDir, 'src', 'Extra.tsx'), 'export const extra = 1;\n', 'utf-8');
     const versionB = 'sha256:' + createHash('sha256').update(fs.readFileSync(path.join(tmpDir, 'src', 'Extra.tsx'))).digest('hex');
 
-    const applied = await controller.handleRpcPayload({
+    const applied = await rpcCall(controller, {
       id: 'batch',
       method: 'oumv/applyEdit',
       params: {
@@ -76,7 +77,7 @@ export default function App() {
     // One stale version in the middle must leave every file untouched.
     const before = fs.readFileSync(path.join(tmpDir, 'src', 'App.tsx'), 'utf-8');
     const versionAfterBatch = 'sha256:' + createHash('sha256').update(before).digest('hex');
-    const refused: any = (await controller.handleRpcPayload({
+    const refused: any = (await rpcCall(controller, {
       id: 'batch-atomic',
       method: 'oumv/applyEdit',
       params: {
@@ -93,7 +94,7 @@ export default function App() {
 
   it('rejects a batch that repeats a path', async () => {
     const controller = createReactOumvController({ rootDir: tmpDir });
-    const refused: any = (await controller.handleRpcPayload({
+    const refused: any = (await rpcCall(controller, {
       id: 'batch-dup',
       method: 'oumv/applyEdit',
       params: {
@@ -168,11 +169,11 @@ export default function App() {
   it('serves handshake, static fallback observe, impact, OCC mutate, and honest verify when browser offline', async () => {
     const controller = createReactOumvController({ rootDir: tmpDir });
 
-    const hs = await controller.handleRpcPayload({ id: 1, method: 'oumv/handshake' });
+    const hs = await rpcCall(controller, { id: 1, method: 'oumv/handshake' });
     expect(hs.body.result.runtimeInfo.name).toBe('react');
     expect(hs.body.result.capabilities.observe.levels).toContain('L4');
 
-    const l0 = await controller.handleRpcPayload({
+    const l0 = await rpcCall(controller, {
       id: 2,
       method: 'oumv/observe',
       params: { level: 'L0' },
@@ -180,7 +181,7 @@ export default function App() {
     expect(l0.body.result.data.browserConnected).toBe(false);
     expect(l0.body.result.data.staticComponentsCount).toBeGreaterThanOrEqual(2);
 
-    const l1 = await controller.handleRpcPayload({
+    const l1 = await rpcCall(controller, {
       id: 3,
       method: 'oumv/observe',
       params: { level: 'L1' },
@@ -191,7 +192,7 @@ export default function App() {
     expect(l1.body.result.data.components.some((c: any) => c.name === 'Counter')).toBe(true);
     expect(JSON.stringify(l1.body.result).length).toBeLessThan(2000);
 
-    const l1Json = await controller.handleRpcPayload({
+    const l1Json = await rpcCall(controller, {
       id: 31,
       method: 'oumv/observe',
       params: { level: 'L1', format: 'json' },
@@ -200,14 +201,14 @@ export default function App() {
     expect(Array.isArray(l1Json.body.result.data.resources)).toBe(true);
     expect(l1Json.body.result.data.components.some((c: any) => c.name === 'Counter')).toBe(true);
 
-    const impact = await controller.handleRpcPayload({
+    const impact = await rpcCall(controller, {
       id: 4,
       method: 'oumv/understand',
       params: { query: 'impact', target: 'Counter' },
     });
     expect(impact.body.result.impact.directlyAffected).toContain('src/App.tsx');
 
-    const src = await controller.handleRpcPayload({
+    const src = await rpcCall(controller, {
       id: 5,
       method: 'oumv/getSource',
       params: { path: 'src/Counter.tsx', symbol: 'Counter' },
@@ -216,7 +217,7 @@ export default function App() {
     expect(src.body.result.source).toContain('btn-inc');
 
     // Syntax error rejected (-32002)
-    const badEdit = await controller.handleRpcPayload({
+    const badEdit = await rpcCall(controller, {
       id: 6,
       method: 'oumv/applyEdit',
       params: {
@@ -228,7 +229,7 @@ export default function App() {
     expect(badEdit.body.error.code).toBe(-32002);
 
     // Conflict rejected (-32001)
-    const conflict = await controller.handleRpcPayload({
+    const conflict = await rpcCall(controller, {
       id: 7,
       method: 'oumv/applyEdit',
       params: {
@@ -240,7 +241,7 @@ export default function App() {
     expect(conflict.body.error.code).toBe(-32001);
 
     // Missing expectedVersion rejected (-32011)
-    const missingVer = await controller.handleRpcPayload({
+    const missingVer = await rpcCall(controller, {
       id: 71,
       method: 'oumv/applyEdit',
       params: {
@@ -251,7 +252,7 @@ export default function App() {
     expect(missingVer.body.error.code).toBe(-32011);
 
     // Offline verify returns RUNTIME_UNAVAILABLE (-32008) honestly
-    const verify = await controller.handleRpcPayload({
+    const verify = await rpcCall(controller, {
       id: 8,
       method: 'oumv/verify',
       params: { target: 'btn-inc', action: 'click' },
@@ -262,7 +263,7 @@ export default function App() {
   it('handles JSON-RPC batches and per-call traces for the streaming transports', async () => {
     const controller = createReactOumvController({ rootDir: tmpDir });
 
-    const batch = await controller.handleRpcPayload([
+    const batch = await rpcCall(controller, [
       { jsonrpc: '2.0', id: 1, method: 'oumv/handshake' },
       { jsonrpc: '2.0', method: 'oumv/observe', params: { level: 'L0' } }, // notification
       { jsonrpc: '2.0', id: 2, method: 'oumv/observe', params: { level: 'L1' } },
@@ -276,7 +277,7 @@ export default function App() {
     expect(batch.body[2].error.code).toBe(-32600);
     expect(batch.body[0].result.sessionId).toMatch(/^sess-/);
 
-    const expired = await controller.handleRpcPayload({
+    const expired = await rpcCall(controller, {
       id: 3,
       method: 'oumv/observe',
       params: { level: 'L0', sessionId: 'sess-missing' },
@@ -288,10 +289,10 @@ export default function App() {
   it('narrows handshake capabilities to the requested observe levels and formats', async () => {
     const controller = createReactOumvController({ rootDir: tmpDir });
 
-    const full = await controller.handleRpcPayload({ id: 1, method: 'oumv/handshake' });
+    const full = await rpcCall(controller, { id: 1, method: 'oumv/handshake' });
     expect(full.body.result.capabilities.observe.levels).toHaveLength(5);
 
-    const narrowed = await controller.handleRpcPayload({
+    const narrowed = await rpcCall(controller, {
       id: 2,
       method: 'oumv/handshake',
       params: { requestedCapabilities: { observe: { levels: ['L0', 'L2'], formats: ['json', 'yaml'] } } },
@@ -299,7 +300,7 @@ export default function App() {
     expect(narrowed.body.result.capabilities.observe.levels).toEqual(['L0', 'L2']);
     expect(narrowed.body.result.capabilities.observe.formats).toEqual(['yaml', 'json']);
 
-    const yamlOnly = await controller.handleRpcPayload({
+    const yamlOnly = await rpcCall(controller, {
       id: 3,
       method: 'oumv/handshake',
       params: { requestedCapabilities: { observe: { formats: ['hologram'] } } },
@@ -311,7 +312,7 @@ export default function App() {
   it('creates a new file with mode=create and refuses to overwrite', async () => {
     const controller = createReactOumvController({ rootDir: tmpDir });
 
-    const created = await controller.handleRpcPayload({
+    const created = await rpcCall(controller, {
       id: 1,
       method: 'oumv/applyEdit',
       params: { path: 'src/Created.tsx', replacement: 'export const created = true;\n', mode: 'create' },
@@ -320,14 +321,14 @@ export default function App() {
     expect(created.body.result.status).toBe('APPLIED');
     expect(fs.existsSync(path.join(tmpDir, 'src', 'Created.tsx'))).toBe(true);
 
-    const conflict = await controller.handleRpcPayload({
+    const conflict = await rpcCall(controller, {
       id: 2,
       method: 'oumv/applyEdit',
       params: { path: 'src/Created.tsx', replacement: 'x', mode: 'create' },
     });
     expect(conflict.body.error.code).toBe(-32001);
 
-    const forbidden = await controller.handleRpcPayload({
+    const forbidden = await rpcCall(controller, {
       id: 3,
       method: 'oumv/applyEdit',
       params: {
@@ -339,7 +340,7 @@ export default function App() {
     });
     expect(forbidden.body.error.code).toBe(-32011);
 
-    const broken = await controller.handleRpcPayload({
+    const broken = await rpcCall(controller, {
       id: 4,
       method: 'oumv/applyEdit',
       params: { path: 'src/Broken.tsx', replacement: 'export function Broken( {', mode: 'create' },
@@ -350,7 +351,7 @@ export default function App() {
   it('publishes a state event when a mutation is applied', async () => {
     const controller = createReactOumvController({ rootDir: tmpDir });
 
-    const created = await controller.handleRpcPayload({
+    const created = await rpcCall(controller, {
       id: 1,
       method: 'oumv/applyEdit',
       params: { path: 'src/Streamed.tsx', replacement: 'export const streamed = 1;\n', mode: 'create' },
@@ -459,22 +460,22 @@ export default function App() {
     });
     handlers['oumv:react-trace']?.({ type: 'fetch', method: 'GET', url: '/api/stats', status: 200, durationMs: 12 });
 
-    const l1 = await controller.handleRpcPayload({ id: 1, method: 'oumv/observe', params: { level: 'L1', format: 'json' } });
+    const l1 = await rpcCall(controller, { id: 1, method: 'oumv/observe', params: { level: 'L1', format: 'json' } });
     expect(l1.body.result.data.browserConnected).toBe(true);
     expect(l1.body.result.data.route).toBe('/pricing');
     expect(l1.body.result.data.elements[0].id).toBe('btn-annual');
 
-    const l1Yaml = await controller.handleRpcPayload({ id: 11, method: 'oumv/observe', params: { level: 'L1' } });
+    const l1Yaml = await rpcCall(controller, { id: 11, method: 'oumv/observe', params: { level: 'L1' } });
     expect(l1Yaml.body.result.format).toBe('yaml');
     expect(l1Yaml.body.result.payload).toBeUndefined();
     expect(JSON.stringify(l1Yaml.body.result.data)).toContain('btn-annual');
     expect(JSON.stringify(l1Yaml.body.result).length).toBeLessThan(2000);
 
-    const l4 = await controller.handleRpcPayload({ id: 2, method: 'oumv/observe', params: { level: 'L4' } });
+    const l4 = await rpcCall(controller, { id: 2, method: 'oumv/observe', params: { level: 'L4' } });
     expect(l4.body.result.data.traces).toHaveLength(1);
     expect(l4.body.result.data.traces[0].url).toBe('/api/stats');
 
-    const verify = await controller.handleRpcPayload({
+    const verify = await rpcCall(controller, {
       id: 3,
       method: 'oumv/verify',
       params: { target: 'btn-annual', action: 'click' },
@@ -489,7 +490,7 @@ export default function App() {
     expect(verifyCommand?.payload.tabId).toBe('tab-42');
 
     // A multi-step scenario with one failed step is not a passing verification.
-    const multi = await controller.handleRpcPayload({
+    const multi = await rpcCall(controller, {
       id: 4,
       method: 'oumv/verify',
       params: {
@@ -553,7 +554,7 @@ export default function App() {
     it('previews an edit without writing bytes', async () => {
       const fakeServer: any = { ws: { on: () => {}, send: () => {} } };
       const controller = createReactOumvController({ rootDir: tmpDir, server: fakeServer });
-      const handshake = await controller.handleRpcPayload({ id: 1, method: 'oumv/handshake', params: { protocolVersion: '1.6.0' } });
+      const handshake = await rpcCall(controller, { id: 1, method: 'oumv/handshake', params: { protocolVersion: '1.6.0' } });
       const sessionId = handshake.body.result.sessionId;
       expect(handshake.body.result.capabilities.mutate.preview).toBe(true);
       expect(handshake.body.result.capabilities.sessions.cancel).toBe(true);
@@ -561,7 +562,7 @@ export default function App() {
       const file = path.join(tmpDir, 'PreviewTarget.tsx');
       fs.writeFileSync(file, 'export const value = 41;\n');
       const version = 'sha256:' + createHash('sha256').update(fs.readFileSync(file, 'utf-8')).digest('hex');
-      const preview = await controller.handleRpcPayload({
+      const preview = await rpcCall(controller, {
         id: 2,
         method: 'oumv/previewEdit',
         params: { sessionId, path: 'PreviewTarget.tsx', mode: 'replace', replacement: 'export const value = 42;\n', expectedVersion: version, requestId: 'op-42' },
@@ -575,7 +576,7 @@ export default function App() {
       expect(fs.readFileSync(file, 'utf-8')).toBe('export const value = 41;\n');
 
       // §3: cancel is best-effort and never an error.
-      const cancel = await controller.handleRpcPayload({ id: 3, method: 'oumv/cancel', params: { sessionId, requestId: 'nope' } });
+      const cancel = await rpcCall(controller, { id: 3, method: 'oumv/cancel', params: { sessionId, requestId: 'nope' } });
       expect(cancel.body.result.cancelled).toBe(false);
     });
   });
@@ -586,7 +587,7 @@ export default function App() {
     const original = fs.readFileSync(file, 'utf-8');
     const version = 'sha256:' + createHash('sha256').update(original).digest('hex');
 
-    const symbolEdit: any = (await controller.handleRpcPayload({
+    const symbolEdit: any = (await rpcCall(controller, {
       id: 'sym',
       method: 'oumv/applyEdit',
       params: { path: 'src/App.tsx', symbol: 'App', replacement: 'export default function App() { return null; }', expectedVersion: version },
@@ -594,7 +595,7 @@ export default function App() {
     expect(symbolEdit.error?.code).toBe(-32602);
     expect(symbolEdit.error?.data?.reason).toBe('mode_required_with_symbol');
 
-    const hunksEdit: any = (await controller.handleRpcPayload({
+    const hunksEdit: any = (await rpcCall(controller, {
       id: 'hunks',
       method: 'oumv/applyEdit',
       params: { path: 'src/App.tsx', hunks: [{ target: 'App', replacement: 'App2' }], expectedVersion: version },
@@ -602,7 +603,7 @@ export default function App() {
     expect(hunksEdit.error?.code).toBe(-32602);
     expect(hunksEdit.error?.data?.reason).toBe('mode_required_with_hunks');
 
-    const preview: any = (await controller.handleRpcPayload({
+    const preview: any = (await rpcCall(controller, {
       id: 'preview',
       method: 'oumv/previewEdit',
       params: { path: 'src/App.tsx', symbol: 'App', replacement: 'x', expectedVersion: version },

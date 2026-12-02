@@ -13,6 +13,7 @@ import {
   writeWorkspaceRuntimeDescriptor,
 } from '../src/index.js';
 import { createReactOumvController } from '../src/react-rpc.js';
+import { rpcCall } from './helpers/rpc-call.js';
 
 describe('@tokensafe-ui/vite Zero-Footprint Vite+React Mode', () => {
   let tmpRepo: string;
@@ -104,7 +105,7 @@ describe('@tokensafe-ui/vite Zero-Footprint Vite+React Mode', () => {
     );
 
     const controller = createReactOumvController({ rootDir: tmpRepo });
-    const l2 = await controller.handleRpcPayload({
+    const l2 = await rpcCall(controller, {
       id: 1,
       method: 'oumv/observe',
       params: { level: 'L2', target: 'App' },
