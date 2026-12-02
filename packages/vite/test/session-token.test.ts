@@ -12,6 +12,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   getGlobalRuntimeDescriptorPath,
   getReactBridgeClientCode,
+  oumvTokensMatch,
   presentedOumvSessionToken,
   resolveOumvSessionToken,
   tokensafeReact,
@@ -232,5 +233,15 @@ describe('tokensafe plugin session token from the environment', () => {
     expect(config.server.fs.deny).toEqual(
       expect.arrayContaining(['.tokensafe/**', '**/.tokensafe/**'])
     );
+  });
+});
+
+describe('constant-time token comparison', () => {
+  it('matches only an identical non-empty token', () => {
+    expect(oumvTokensMatch('guard-token', 'guard-token')).toBe(true);
+    expect(oumvTokensMatch('guard-token', 'guard-tokeX')).toBe(false);
+    expect(oumvTokensMatch('guard-token', 'guard')).toBe(false);
+    expect(oumvTokensMatch('', 'guard-token')).toBe(false);
+    expect(oumvTokensMatch('guard-token', '')).toBe(false);
   });
 });
