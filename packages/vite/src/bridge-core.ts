@@ -17,6 +17,8 @@
  *             `import.meta.hot` reference is emitted at all.
  */
 
+import { isSensitiveField } from './sensitive-field.js';
+
 export type BridgeTransportKind = 'hmr' | 'next' | 'http';
 
 export interface BridgeCoreOptions {
@@ -281,16 +283,9 @@ ${transport}
 
 ${options.collectComponents}
 ${options.extraFunctions || ''}
-  var isSensitiveField = function (el) {
-    if (!el || !el.tagName) return false;
-    var tag = String(el.tagName).toLowerCase();
-    if (tag !== 'input' && tag !== 'textarea' && tag !== 'select') return false;
-    if (el.type === 'password') return true;
-    var autocomplete = String(el.getAttribute('autocomplete') || '').toLowerCase();
-    if (/^(cc-|new-password$|current-password$)/.test(autocomplete)) return true;
-    var name = (String(el.getAttribute('name') || '') + ' ' + String(el.id || '')).toLowerCase();
-    return /password|passwd|secret|token|cvv|cvc|card|ssn|api[_-]?key/.test(name);
-  };
+  // Inlined verbatim from src/sensitive-field.ts so the page and its unit
+  // tests run exactly the same predicate.
+  var isSensitiveField = ${isSensitiveField.toString()};
 
   var isVisibleElement = function (el) {
     try {

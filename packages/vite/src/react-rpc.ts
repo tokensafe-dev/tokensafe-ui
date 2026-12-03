@@ -24,6 +24,7 @@ import { applyPatchHunks } from './patch-hunks.js';
 import { isReadOnlyAbsentMethod } from './read-only.js';
 import { SOLID_PACKAGE_NAME } from './solid-bridge.js';
 import { scanAngularProject } from './angular-scan.js';
+import { idempotencyFingerprint, resolveIdempotentReplay } from './idempotency.js';
 
 function readSidecarContracts(rootDir: string, sourceAdapter: string): OumvContractRecord[] {
   const candidateFiles = [
@@ -957,17 +958,6 @@ function rememberIdempotentResult(scope: string, payload: Record<string, unknown
     idempotencyKeys.delete(oldest);
   }
 }
-
-/** Canonical hash of the request a key answered (common fields excluded). */
-function idempotencyFingerprint(params: Record<string, any>): string {
-  const common = new Set(['sessionId', 'requestId', 'timeoutMs', 'idempotencyKey']);
-  const scoped: Record<string, unknown> = {};
-  for (const key of Object.keys(params).sort()) {
-    if (!common.has(key)) scoped[key] = params[key];
-  }
-  return crypto.createHash('sha256').update(JSON.stringify(scoped)).digest('hex');
-}
-
 
 /** §4.1 result versioning: skip-list for the workspace inventory walk. */
 const DIGEST_SKIP_DIRS = new Set([
@@ -2393,15 +2383,16 @@ function workspaceDigest(rootDir: string): string {
         const editIdempotencyKey = typeof params?.idempotencyKey === 'string' ? params.idempotencyKey.trim() : '';
         const editIdempotencyScope = `${String(params?.sessionId ?? 'anon')}:${editIdempotencyKey}`;
         const editFingerprint = idempotencyFingerprint(params || {});
-        if (editIdempotencyKey && idempotencyKeys.has(editIdempotencyScope)) {
-          // §3 (wire 1.11.0): a key is bound to its request. Replaying a result
-          // for different params would report a write that never happened.
-          if (idempotencyKeys.get(editIdempotencyScope) !== editFingerprint) {
+        if (editIdempotencyKey) {
+          const replay = resolveIdempotentReplay(idempotencyKeys, idempotencyCache, editIdempotencyScope, editFingerprint);
+          if (replay.kind === 'conflict') {
             return rpcError(id, -32001, 'CONFLICT_DETECTED: idempotencyKey reused with different params', {
               reason: 'idempotency_key_reused',
             });
           }
-          return rpcSuccess(id, idempotencyCache.get(editIdempotencyScope) as Record<string, unknown>);
+          if (replay.kind === 'hit') {
+            return rpcSuccess(id, replay.result);
+          }
         }
         const editRespond = (payload: Record<string, unknown>) => {
           if (editIdempotencyKey) {

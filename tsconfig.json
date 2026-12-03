@@ -14,5 +14,13 @@
     "resolveJsonModule": true,
     "isolatedModules": true
   },
-  "exclude": ["playground", "node_modules", "**/dist"]
+  "exclude": [
+    "playground",
+    "node_modules",
+    "**/dist",
+    "**/*.test.ts",
+    "packages/benchmark",
+    "packages/create-tokensafe-ui/templates",
+    "certification"
+  ]
 }
