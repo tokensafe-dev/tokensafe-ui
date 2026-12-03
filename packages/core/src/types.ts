@@ -159,8 +159,8 @@ declare global {
     interface ElementClass {
       render(): any;
     }
-    interface IntrinsicElements {
-      [elemName: string]: any;
-    }
+    // IntrinsicElements is intentionally not re-declared: React's global JSX
+    // already provides a string index signature and merging a second one is
+    // TS2374. Core source does not author JSX; consumers keep their own types.
   }
 }

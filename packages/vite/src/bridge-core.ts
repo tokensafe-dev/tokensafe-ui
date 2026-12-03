@@ -17,6 +17,8 @@
  *             `import.meta.hot` reference is emitted at all.
  */
 
+import { isSensitiveField } from './sensitive-field.js';
+
 export type BridgeTransportKind = 'hmr' | 'next' | 'http';
 
 export interface BridgeCoreOptions {
@@ -281,10 +283,18 @@ ${transport}
 
 ${options.collectComponents}
 ${options.extraFunctions || ''}
+  // Inlined verbatim from src/sensitive-field.ts so the page and its unit
+  // tests run exactly the same predicate.
+  var isSensitiveField = ${isSensitiveField.toString()};
+
   var isVisibleElement = function (el) {
     try {
-      var style = window.getComputedStyle(el);
-      if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') return false;
+      // checkVisibility/offsetParent avoids a full style resolution per node;
+      // the old getComputedStyle call ran for every element in the surface.
+      if (typeof el.checkVisibility === 'function') {
+        return el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true });
+      }
+      if (el.offsetParent === null && el.tagName !== 'BODY' && el.tagName !== 'HTML') return false;
       var rect = el.getBoundingClientRect();
       return rect.width > 0 || rect.height > 0;
     } catch (e) { return true; }
@@ -319,8 +329,9 @@ ${options.extraFunctions || ''}
       var tag = el.tagName.toLowerCase();
       var label = (el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.getAttribute('title') || el.textContent || '').replace(/\\s+/g, ' ').trim().slice(0, 60);
       var value;
-      // Never expose a password field's value to the agent (snapshot, L1 and traces).
-      if (el instanceof HTMLInputElement) value = el.type === 'checkbox' || el.type === 'radio' ? el.checked : (el.type === 'password' ? '[redacted]' : el.value);
+      // Never expose a sensitive field's value to the agent (snapshot, L1 and traces).
+      if (isSensitiveField(el)) value = '[redacted]';
+      else if (el instanceof HTMLInputElement) value = el.type === 'checkbox' || el.type === 'radio' ? el.checked : el.value;
       else if (el instanceof HTMLSelectElement || el instanceof HTMLTextAreaElement) value = el.value;
       items.push({
         id: id,
@@ -495,7 +506,14 @@ ${options.extraFunctions || ''}
     var observer = new MutationObserver(scheduleSnapshot);
     var startObserve = function () {
       var root = getRoot();
-      if (root) observer.observe(root, { childList: true, subtree: true, attributes: true });
+      // Only attributes the snapshot actually reads: a blanket attributes:true
+      // woke the observer for every class/style churn on the page.
+      if (root) observer.observe(root, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ['disabled', 'hidden', 'aria-disabled', 'aria-expanded', 'aria-hidden', 'value', 'class'],
+      });
       sendSnapshot();
     };
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', startObserve, { once: true });
@@ -589,7 +607,7 @@ ${options.extraFunctions || ''}
 
       var beforeRoute = (window.location.pathname || '/') + (window.location.search || '');
       var beforeText = (el.textContent || '').trim().slice(0, 80);
-      var beforeValue = 'value' in el ? (el.type === 'password' ? '[redacted]' : el.value) : undefined;
+      var beforeValue = 'value' in el ? (isSensitiveField(el) ? '[redacted]' : el.value) : undefined;
       var beforeDisabled = Boolean(el.disabled || el.getAttribute('aria-disabled') === 'true');
       var beforeSurface = collectInteractiveSurface();
       var tActDom = performance.now();
@@ -612,7 +630,7 @@ ${options.extraFunctions || ''}
 
       var afterRoute = (window.location.pathname || '/') + (window.location.search || '');
       var afterText = (el.textContent || '').trim().slice(0, 80);
-      var afterValue = 'value' in el ? (el.type === 'password' ? '[redacted]' : el.value) : undefined;
+      var afterValue = 'value' in el ? (isSensitiveField(el) ? '[redacted]' : el.value) : undefined;
       var afterDisabled = Boolean(el.disabled || el.getAttribute('aria-disabled') === 'true');
       var afterSurface = collectInteractiveSurface();
       var diff = {};

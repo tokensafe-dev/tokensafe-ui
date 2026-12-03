@@ -6,7 +6,7 @@ import path from 'node:path';
  * private key or a registry credential is never agent-visible source, even
  * inside the workspace (spec §12).
  */
-const SENSITIVE_FILE = /(^|[\\/])(\.env(\..*)?|id_rsa|id_ed25519|\.npmrc|\.pypirc|credentials\.json|secrets\.ya?ml)$/i;
+const SENSITIVE_FILE = /(^|[\\/])(\.env(\..*)?|\.git([\\/]|$)|id_rsa|id_ed25519|\.npmrc|\.pypirc|credentials\.json|secrets\.ya?ml|\.tokensafe[\\/]keys)($|[\\/])|\.(pem|key)$/i;
 
 /**
  * Workspace Boundary Guard with Canonical Symlink Resolution.
