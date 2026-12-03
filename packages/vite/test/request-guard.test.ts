@@ -44,12 +44,12 @@ describe('createOumvRequestGuard', () => {
     expect(check({ host: 'localhost:5173', origin: 'not a url' }).allowed).toBe(false);
   });
 
-  it('rejects a rebinding Host without requireAuth and skips the Host check with it', () => {
+  it('rejects a rebinding Host even when a token is required', () => {
     // The rebinding page is "same origin": Origin and Host both name evil.example.
     expect(check({ host: 'evil.example:5173', origin: 'http://evil.example:5173' }).allowed).toBe(false);
     expect(check({ host: 'evil.example:5173' }).allowed).toBe(false);
     const authGuard = createOumvRequestGuard({ requireAuth: true, env: {} });
-    expect(authGuard.check({ headers: { host: 'evil.example:5173' } }).allowed).toBe(true);
+    expect(authGuard.check({ headers: { host: 'evil.example:5173' } }).allowed).toBe(false);
     // Origin is still enforced when the token is required.
     expect(authGuard.check({ headers: { host: 'localhost:5173', origin: EVIL } }).allowed).toBe(false);
   });
@@ -268,7 +268,7 @@ describe('tokensafe plugin cross-site guard', () => {
     expect(res.statusCode).toBe(403);
   });
 
-  it('rejects Host: evil.example without requireAuth; accepts it with requireAuth and the token', async () => {
+  it('rejects Host: evil.example with or without requireAuth; a token does not whitelist a host', async () => {
     const open = mount().get('/__oumv/rpc')!;
     const rebound = await callHttp(open, { headers: { host: 'evil.example:5173', origin: 'http://evil.example:5173' }, body: HANDSHAKE });
     expect(rebound.statusCode).toBe(403);
@@ -281,8 +281,8 @@ describe('tokensafe plugin cross-site guard', () => {
       headers: { host: 'evil.example', 'x-oumv-session-token': TOKEN },
       body: HANDSHAKE,
     });
-    expect(withToken.statusCode).toBe(200);
-    const withoutToken = await callHttp(guarded, { headers: { host: 'evil.example' }, body: HANDSHAKE });
+    expect(withToken.statusCode).toBe(403);
+    const withoutToken = await callHttp(guarded, { headers: { host: 'localhost:5173' }, body: HANDSHAKE });
     expect(withoutToken.statusCode).toBe(401);
   });
 

@@ -446,7 +446,7 @@ function extractSymbolRange(source: string, symbolName: string): { source: strin
 }
 
 /* §12: credential names every OUMV runtime refuses, even inside the workspace. */
-const SENSITIVE_FILE = /(^|[\\/])(\.env(\..*)?|id_rsa|id_ed25519|\.npmrc|\.pypirc|credentials\.json|secrets\.ya?ml)$/i;
+const SENSITIVE_FILE = /(^|[\\/])(\.env(\..*)?|\.git([\\/]|$)|id_rsa|id_ed25519|\.npmrc|\.pypirc|credentials\.json|secrets\.ya?ml|\.tokensafe[\\/]keys)($|[\\/])|\.(pem|key)$/i;
 
 /**
  * Realpath jail for every file operation the controller performs. Same semantics
@@ -914,6 +914,8 @@ export function createReactOumvController(options: ReactRpcOptions) {
  * A retried mutation replays the original answer instead of re-applying it.
  */
 const idempotencyCache = new Map<string, Record<string, unknown>>();
+/** §3 (wire 1.11.0): session:key -> sha256 of the request params it answered. */
+const idempotencyKeys = new Map<string, string>();
 
 /** Bounded session/rate/idempotency state (audit Low): a long-lived dev server
  * must not grow these maps once per handshake or once per keyed edit. */
@@ -952,7 +954,18 @@ function rememberIdempotentResult(scope: string, payload: Record<string, unknown
     const oldest = idempotencyCache.keys().next().value as string | undefined;
     if (!oldest) break;
     idempotencyCache.delete(oldest);
+    idempotencyKeys.delete(oldest);
   }
+}
+
+/** Canonical hash of the request a key answered (common fields excluded). */
+function idempotencyFingerprint(params: Record<string, any>): string {
+  const common = new Set(['sessionId', 'requestId', 'timeoutMs', 'idempotencyKey']);
+  const scoped: Record<string, unknown> = {};
+  for (const key of Object.keys(params).sort()) {
+    if (!common.has(key)) scoped[key] = params[key];
+  }
+  return crypto.createHash('sha256').update(JSON.stringify(scoped)).digest('hex');
 }
 
 
@@ -962,20 +975,28 @@ const DIGEST_SKIP_DIRS = new Set([
   '.cache', '.turbo', '.output',
 ]);
 
-/** .gitignore names a walker may skip without a full pattern engine (dirs/files). */
-function digestIgnoredNames(rootDir: string): Set<string> {
+function globToRegExp(pattern: string): RegExp {
+  const escaped = pattern.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.');
+  return new RegExp(`^${escaped}$`, 'i');
+}
+
+/** .gitignore names/globs a walker may skip (paths match by basename). */
+function digestIgnoredPatterns(rootDir: string): { names: Set<string>; globs: RegExp[] } {
   const names = new Set<string>();
+  const globs: RegExp[] = [];
   try {
     const text = fs.readFileSync(path.join(rootDir, '.gitignore'), 'utf-8');
     for (const raw of text.split(/\r?\n/)) {
       const line = raw.trim();
       if (!line || line.startsWith('#') || line.startsWith('!')) continue;
-      if (/[*?[\]]/.test(line)) continue;
-      const name = line.replace(/\/+$/, '');
-      if (name && !name.includes('/')) names.add(name);
+      const cleaned = line.replace(/^\/+/, '').replace(/\/+$/, '');
+      const base = cleaned.split('/').filter(Boolean).pop() || '';
+      if (!base) continue;
+      if (/[*?[\]]/.test(base)) globs.push(globToRegExp(base));
+      else names.add(base);
     }
   } catch {}
-  return names;
+  return { names, globs };
 }
 
 /**
@@ -995,7 +1016,7 @@ function invalidateWorkspaceDigest(rootDir: string): void {
 function workspaceDigest(rootDir: string): string {
   const cached = digestCache.get(rootDir);
   if (cached && Date.now() - cached.at < DIGEST_CACHE_TTL_MS) return cached.token;
-  const ignored = digestIgnoredNames(rootDir);
+  const ignored = digestIgnoredPatterns(rootDir);
   const entries: string[] = [];
   const walk = (dir: string): void => {
     let children: fs.Dirent[];
@@ -1005,7 +1026,7 @@ function workspaceDigest(rootDir: string): string {
       return;
     }
     for (const child of children) {
-      if (ignored.has(child.name)) continue;
+      if (ignored.names.has(child.name) || ignored.globs.some((rx) => rx.test(child.name))) continue;
       const full = path.join(dir, child.name);
       if (child.isDirectory()) {
         if (!DIGEST_SKIP_DIRS.has(child.name)) walk(full);
@@ -1120,6 +1141,7 @@ function workspaceDigest(rootDir: string): string {
       const closing = String(params.sessionId || '');
       const closed = sessions.delete(closing);
       sessionBindings.delete(closing);
+      rateBudgets.delete(closing);
       return rpcSuccess(id, { closed });
     }
     if (method !== 'oumv/handshake' && method !== 'handshake') {
@@ -2370,11 +2392,22 @@ function workspaceDigest(rootDir: string): string {
         // replays its first final result instead of re-applying (and re-conflicting).
         const editIdempotencyKey = typeof params?.idempotencyKey === 'string' ? params.idempotencyKey.trim() : '';
         const editIdempotencyScope = `${String(params?.sessionId ?? 'anon')}:${editIdempotencyKey}`;
-        if (editIdempotencyKey && idempotencyCache.has(editIdempotencyScope)) {
+        const editFingerprint = idempotencyFingerprint(params || {});
+        if (editIdempotencyKey && idempotencyKeys.has(editIdempotencyScope)) {
+          // §3 (wire 1.11.0): a key is bound to its request. Replaying a result
+          // for different params would report a write that never happened.
+          if (idempotencyKeys.get(editIdempotencyScope) !== editFingerprint) {
+            return rpcError(id, -32001, 'CONFLICT_DETECTED: idempotencyKey reused with different params', {
+              reason: 'idempotency_key_reused',
+            });
+          }
           return rpcSuccess(id, idempotencyCache.get(editIdempotencyScope) as Record<string, unknown>);
         }
         const editRespond = (payload: Record<string, unknown>) => {
-          if (editIdempotencyKey) rememberIdempotentResult(editIdempotencyScope, payload);
+          if (editIdempotencyKey) {
+            idempotencyKeys.set(editIdempotencyScope, editFingerprint);
+            rememberIdempotentResult(editIdempotencyScope, payload);
+          }
           // Our own write must not wait for the watcher event: the next observe
           // has to see the post-edit inventory (revision v1.32 certification).
           invalidateWorkspaceDigest(rootDir);

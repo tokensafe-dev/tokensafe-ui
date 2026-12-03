@@ -20,14 +20,14 @@ describe('Vite major diagnostics', () => {
     expect(viteMajorSupported('5.4.0')).toBe(true);
     expect(viteMajorSupported('6.0.0')).toBe(true);
     expect(viteMajorSupported('4.5.0')).toBe(false);
-    expect(viteMajorSupported('7.0.0')).toBe(false);
+    expect(viteMajorSupported('7.0.0')).toBe(true);
   });
 
   it('warns through the Vite logger for an untested major', () => {
     const warnings: string[] = [];
-    expect(warnUnsupportedVite('7.0.0', { logger: { warn: (m) => warnings.push(m) } })).toBe(true);
+    expect(warnUnsupportedVite('8.0.0', { logger: { warn: (m) => warnings.push(m) } })).toBe(true);
     expect(warnings[0]).toContain('outside the tested range');
-    expect(warnUnsupportedVite('6.4.6', { logger: { warn: (m) => warnings.push(m) } })).toBe(false);
+    expect(warnUnsupportedVite('7.0.0', { logger: { warn: (m) => warnings.push(m) } })).toBe(false);
     expect(warnings).toHaveLength(1);
   });
 });

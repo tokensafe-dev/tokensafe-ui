@@ -48,7 +48,7 @@ export interface OumvRequestGuard {
   corsHeaders(decision: OumvGuardDecision): Record<string, string>;
 }
 
-export const OUMV_CORS_ALLOW_HEADERS = 'Content-Type, Authorization, X-OUMV-Session-Token, Last-Event-ID';
+export const OUMV_CORS_ALLOW_HEADERS = 'Content-Type, Authorization, X-OUMV-Auth-Token, X-OUMV-Session-Token, Last-Event-ID';
 
 function splitList(value: string | undefined): string[] {
   if (!value) return [];
@@ -186,9 +186,11 @@ export function createOumvRequestGuard(options: OumvRequestGuardOptions = {}): O
       };
     }
 
-    // DNS rebinding: without a required token the Host must be one we serve.
-    // A request without Host is not from a browser (every browser sends it).
-    if (!requireAuth && host) {
+    // DNS rebinding: the Host must always be one we serve. A valid token does
+    // not make an attacker's hostname safe, and the allowed hosts are the
+    // deployment's own names. A request without Host is not from a browser
+    // (every browser sends it).
+    if (host) {
       const ok = isLoopbackHostname(host.hostname) || allowedHosts.some((entry) => hostMatches(host.hostname, entry));
       if (!ok) return { allowed: false, reason: `Host ${host.hostname} is not allowed`, code: 'host_not_allowed' };
     }

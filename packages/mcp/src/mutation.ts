@@ -89,7 +89,11 @@ export function atomicApplySourceEdit(
   const dir = path.dirname(targetFilePath);
   const base = path.basename(targetFilePath);
   const tmpPath = path.join(dir, `.${base}.tmp.${Date.now()}.${process.pid}`);
-  const backupPath = path.join(dir, `.${base}.bak.${Date.now()}`);
+  // Rollback points belong under .tokensafe (already git-denied), never next to
+  // the source where a later edit or a glob could pick them up.
+  const backupDir = path.join(dir, '.tokensafe', 'backups');
+  fs.mkdirSync(backupDir, { recursive: true });
+  const backupPath = path.join(backupDir, `${base}.${Date.now()}.bak`);
 
   try {
     // 1. Write to temporary file in the same directory (ensures same filesystem mount)

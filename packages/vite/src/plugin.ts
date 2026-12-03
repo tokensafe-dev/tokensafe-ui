@@ -20,10 +20,10 @@ export function viteMajorOf(version: string): number {
   return Number.isFinite(major) ? major : 0;
 }
 
-/** The peer range is ^5.0.0 || ^6.0.0; anything else is untested, not silently OK. */
+/** The peer range is ^5.0.0 || ^6.0.0 || ^7.0.0; anything else is untested. */
 export function viteMajorSupported(version: string): boolean {
   const major = viteMajorOf(version);
-  return major >= 5 && major <= 6;
+  return major >= 5 && major <= 7;
 }
 
 /** Asks the page for a fresh snapshot build; falls back to the cached one. */
@@ -73,8 +73,8 @@ export function createFreshSnapshotRequester(
 /** Warn once when the host runs a Vite major the plugin was never certified against. */
 export function warnUnsupportedVite(version: string, config?: { logger?: { warn?: (msg: string) => void } }): boolean {
   if (viteMajorSupported(version)) return false;
-  const message = `[tokensafe-ui] Vite ${version} is outside the tested range (5.x–6.x). ` +
-    'The plugin still loads, but dev-server hooks may differ; pin vite ^5 || ^6 if anything misbehaves.';
+  const message = `[tokensafe-ui] Vite ${version} is outside the tested range (5.x–7.x). ` +
+    'The plugin still loads, but dev-server hooks may differ; pin vite ^5 || ^6 || ^7 if anything misbehaves.';
   const logger = config && config.logger;
   if (logger && typeof logger.warn === 'function') logger.warn(message);
   else console.warn(message);
@@ -666,12 +666,27 @@ export function tokensafeUi(options: TokensafeUiPluginOptions = {}): Plugin {
           return;
         }
 
+        // The native endpoint accepts small JSON-RPC frames only; 1 MiB is two
+        // orders of magnitude above a patch and keeps a hostile page from
+        // buffering arbitrary data in the dev server.
+        const NATIVE_MAX_BODY_BYTES = 1024 * 1024;
         let body = '';
+        let tooLarge = false;
         req.on('data', (chunk: any) => {
+          if (tooLarge) return;
           body += chunk;
+          if (Buffer.byteLength(body, 'utf-8') > NATIVE_MAX_BODY_BYTES) {
+            tooLarge = true;
+            body = '';
+          }
         });
 
         req.on('end', async () => {
+          if (tooLarge) {
+            res.statusCode = 413;
+            res.end();
+            return;
+          }
           res.setHeader('Content-Type', 'application/json');
 
           try {
@@ -694,16 +709,42 @@ export function tokensafeUi(options: TokensafeUiPluginOptions = {}): Plugin {
             // Native branch only: every path the client names is confined to the
             // project root (an absolute filePath used to be loaded and patched as-is),
             // and VCS internals or credential files are never readable.
+            let projectRoot: string;
+            try {
+              projectRoot = fs.realpathSync(server.config.root);
+            } catch {
+              projectRoot = path.resolve(server.config.root);
+            }
             const resolveProjectFile = (candidate: string): string | null => {
               if (!candidate) return null;
-              const root = path.resolve(server.config.root);
               const abs = path.isAbsolute(candidate)
                 ? path.resolve(candidate)
-                : path.resolve(root, candidate);
-              if (abs !== root && !abs.startsWith(root + path.sep)) return null;
-              const rel = path.relative(root, abs);
-              if (/(^|[\\/])(\.env(\..*)?|\.git)([\\/]|$)/i.test(rel)) return null;
-              return abs;
+                : path.resolve(projectRoot, candidate);
+              // Resolve existing ancestors so a symlink cannot point a write
+              // outside the workspace; a not-yet-created file is allowed only
+              // when its nearest existing ancestor is inside the root.
+              let probe = abs;
+              const suffix: string[] = [];
+              while (!fs.existsSync(probe)) {
+                const parent = path.dirname(probe);
+                if (parent === probe) break;
+                suffix.unshift(path.basename(probe));
+                probe = parent;
+              }
+              let realProbe: string;
+              try {
+                realProbe = fs.realpathSync(probe);
+              } catch {
+                return null;
+              }
+              const resolved = path.join(realProbe, ...suffix);
+              if (resolved !== projectRoot && !resolved.startsWith(projectRoot + path.sep)) return null;
+              const rel = path.relative(projectRoot, resolved);
+              if (/(^|[\\/])(\.env(\..*)?|\.git|\.npmrc|\.pypirc|credentials\.json|secrets\.ya?ml)([\\/]|$)/i.test(rel)) return null;
+              if (/(^|[\\/])id_(rsa|ed25519)[^\\/]*([\\/]|$)/i.test(rel)) return null;
+              if (/(^|[\\/])\.tokensafe[\\/]keys([\\/]|$)/i.test(rel)) return null;
+              if (/\.(pem|key)$/i.test(rel)) return null;
+              return resolved;
             };
 
             switch (method) {
@@ -833,6 +874,7 @@ export function tokensafeUi(options: TokensafeUiPluginOptions = {}): Plugin {
               case 'oumv/mutate': {
                 const filePath = params?.path || params?.filePath;
                 const patch = params?.patch;
+                const expectedVersion = typeof params?.expectedVersion === 'string' ? params.expectedVersion : '';
                 if (!filePath || !patch) {
                   res.statusCode = 400;
                   res.end(
@@ -844,9 +886,20 @@ export function tokensafeUi(options: TokensafeUiPluginOptions = {}): Plugin {
                   );
                   break;
                 }
-                const resolvedPath = path.isAbsolute(filePath)
-                  ? filePath
-                  : path.resolve(server.config.root, filePath);
+                // Every native write goes through the same jail: an absolute
+                // path used to bypass the project root entirely here.
+                const resolvedPath = resolveProjectFile(String(filePath));
+                if (!resolvedPath) {
+                  res.statusCode = 403;
+                  res.end(
+                    JSON.stringify({
+                      jsonrpc: '2.0',
+                      id: payload.id ?? 1,
+                      error: { message: 'path is outside the project root' },
+                    })
+                  );
+                  break;
+                }
                 if (!fs.existsSync(resolvedPath)) {
                   res.statusCode = 404;
                   res.end(
@@ -859,6 +912,29 @@ export function tokensafeUi(options: TokensafeUiPluginOptions = {}): Plugin {
                   break;
                 }
                 const source = fs.readFileSync(resolvedPath, 'utf-8');
+                const version = crypto.createHash('sha256').update(source).digest('hex').slice(0, 16);
+                if (!expectedVersion) {
+                  res.statusCode = 409;
+                  res.end(
+                    JSON.stringify({
+                      jsonrpc: '2.0',
+                      id: payload.id ?? 1,
+                      error: { message: 'expectedVersion is required for existing files', version },
+                    })
+                  );
+                  break;
+                }
+                if (expectedVersion !== version) {
+                  res.statusCode = 409;
+                  res.end(
+                    JSON.stringify({
+                      jsonrpc: '2.0',
+                      id: payload.id ?? 1,
+                      error: { message: 'stale version: the file changed since it was read', version },
+                    })
+                  );
+                  break;
+                }
                 const patchResult = patcher.applyPatch(source, patch);
                 if (!patchResult.success) {
                   res.statusCode = 400;
@@ -871,7 +947,9 @@ export function tokensafeUi(options: TokensafeUiPluginOptions = {}): Plugin {
                   );
                   break;
                 }
-                fs.writeFileSync(resolvedPath, patchResult.code, 'utf-8');
+                const tmpPath = `${resolvedPath}.tmp-${process.pid}-${Date.now()}`;
+                fs.writeFileSync(tmpPath, patchResult.code, { encoding: 'utf-8', mode: 0o600 });
+                fs.renameSync(tmpPath, resolvedPath);
                 res.end(
                   JSON.stringify({
                     jsonrpc: '2.0',
@@ -947,6 +1025,11 @@ export function tokensafeUi(options: TokensafeUiPluginOptions = {}): Plugin {
               }
 
               case 'test_effect': {
+                if (readOnly) {
+                  res.statusCode = 403;
+                  res.end(JSON.stringify({ error: 'read-only deployment: test_effect is disabled' }));
+                  return;
+                }
                 const { componentId, effect, payload, filePath, timeoutMs, expectDispatched, expect } = (params || {}) as any;
                 try {
                   if (!core.activeInstances.has(componentId)) {
@@ -991,11 +1074,19 @@ export function tokensafeUi(options: TokensafeUiPluginOptions = {}): Plugin {
               }
 
               case 'reload_module': {
+                if (readOnly) {
+                  res.statusCode = 403;
+                  res.end(JSON.stringify({ error: 'read-only deployment: reload_module is disabled' }));
+                  return;
+                }
                 const { filePath, componentId } = (params || {}) as any;
                 if (filePath) {
-                  const resolvedPath = path.isAbsolute(filePath)
-                    ? filePath
-                    : path.resolve(server.config.root, filePath);
+                  const resolvedPath = resolveProjectFile(String(filePath));
+                  if (!resolvedPath) {
+                    res.statusCode = 403;
+                    res.end(JSON.stringify({ error: 'path is outside the project root' }));
+                    return;
+                  }
                   const mod = server.moduleGraph.getModuleById(resolvedPath);
                   if (mod) {
                     server.moduleGraph.invalidateModule(mod);
@@ -1029,13 +1120,16 @@ export function tokensafeUi(options: TokensafeUiPluginOptions = {}): Plugin {
                   res.end(JSON.stringify({ error: 'read-only deployment: apply_patch is disabled' }));
                   return;
                 }
-                const { filePath, patch, expectedVersion } = params as {
+                const { filePath, patch } = params as {
                   filePath: string;
                   patch: ComponentPatch;
                   expectedVersion?: string;
                 };
+                const expectedVersion = typeof (params as any)?.expectedVersion === 'string'
+                  ? String((params as any).expectedVersion)
+                  : '';
 
-                const resolvedPath = resolveProjectFile(filePath);
+                const resolvedPath = resolveProjectFile(String(filePath));
                 if (!resolvedPath) {
                   res.statusCode = 403;
                   res.end(JSON.stringify({ error: 'path is outside the project root' }));
@@ -1052,7 +1146,12 @@ export function tokensafeUi(options: TokensafeUiPluginOptions = {}): Plugin {
 
                 const source = fs.readFileSync(resolvedPath, 'utf-8');
                 const version = crypto.createHash('sha256').update(source).digest('hex').slice(0, 16);
-                if (typeof expectedVersion === 'string' && expectedVersion && expectedVersion !== version) {
+                if (!expectedVersion) {
+                  res.statusCode = 409;
+                  res.end(JSON.stringify({ error: 'expectedVersion is required for existing files', version }));
+                  return;
+                }
+                if (expectedVersion !== version) {
                   res.statusCode = 409;
                   res.end(JSON.stringify({ error: 'stale version: the file changed since it was read', version }));
                   return;
@@ -1065,8 +1164,10 @@ export function tokensafeUi(options: TokensafeUiPluginOptions = {}): Plugin {
                   return;
                 }
 
-                // Write modified file
-                fs.writeFileSync(resolvedPath, patchResult.code, 'utf-8');
+                // Write modified file atomically, never a truncated in-place write.
+                const tmpPath = `${resolvedPath}.tmp-${process.pid}-${Date.now()}`;
+                fs.writeFileSync(tmpPath, patchResult.code, { encoding: 'utf-8', mode: 0o600 });
+                fs.renameSync(tmpPath, resolvedPath);
 
                 // Trigger Vite HMR & SSR reload
                 const mod = server.moduleGraph.getModuleById(resolvedPath);

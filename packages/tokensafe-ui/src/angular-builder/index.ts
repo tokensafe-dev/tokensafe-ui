@@ -49,6 +49,7 @@ import {
   createOumvRequestGuard,
   rejectOumvHttp,
   OUMV_CORS_ALLOW_HEADERS,
+  oumvTokensMatch,
   presentedOumvSessionToken,
   resolveOumvSessionToken,
 } from '@tokensafe-ui/vite';
@@ -176,6 +177,7 @@ export function createBridgeMiddleware(options: BridgeMiddlewareOptions): Bridge
     );
   const configuredToken = resolveOumvSessionToken(options.sessionToken);
   const sessionToken = configuredToken || crypto.randomBytes(16).toString('hex');
+  let descriptorWritten = false;
   // Enforced by default even for the generated token: an unauthenticated OUMV
   // surface on a dev server is what a DNS-rebinding page is looking for.
   const requireAuth = options.requireAuth ?? true;
@@ -322,20 +324,25 @@ export function createBridgeMiddleware(options: BridgeMiddlewareOptions): Bridge
         // entry names this very endpoint, and writing it mid-call makes the
         // controller discover itself and fetch back into the request.
         const host = String((req.headers || {}).host || '');
-        if (host && kind === 'register') {
+        // Publish on the first request instead of waiting for a page to register:
+        // discovery must see the builder as soon as the dev server answers.
+        if (host && !descriptorWritten) {
+          const socket = (req as any).socket;
+          const scheme = socket && socket.encrypted ? 'https' : 'http';
           try {
             const { writeWorkspaceRuntimeDescriptor } = await import('@tokensafe-ui/vite');
             writeWorkspaceRuntimeDescriptor(options.rootDir, 'frontend', {
               type: 'frontend',
               name: 'angular',
               version: '0.1.0',
-              url: `http://${host}${BRIDGE_RPC_PATH}`,
+              url: `${scheme}://${host}${BRIDGE_RPC_PATH}`,
               ...(sessionToken ? { sessionToken } : {}),
               capabilities: {
                 observeLevels: ['L0', 'L1', 'L2', 'L3', 'L4'],
                 transports: ['http'],
               },
             });
+            descriptorWritten = true;
           } catch {
             /* discovery is best effort; the RPC answer must not depend on it */
           }
@@ -367,7 +374,7 @@ export function createBridgeMiddleware(options: BridgeMiddlewareOptions): Bridge
 
         // Otherwise it is a JSON-RPC call from the agent.
         const presented = presentedOumvSessionToken(req as any);
-        if (sessionToken && (requireAuth || presented) && presented !== sessionToken) {
+        if (sessionToken && (requireAuth || presented) && !oumvTokensMatch(presented, sessionToken)) {
           sendJson(res, 401, {
             jsonrpc: '2.0',
             id: null,
