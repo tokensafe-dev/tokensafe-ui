@@ -1,12 +1,11 @@
 import type { ViteDevServer } from 'vite';
 import { serverWsChannel, type BridgeChannel } from './channel.js';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 import * as parser from '@babel/parser';
-import { buildCommandAllowed } from './build-allowlist.js';
+import { buildCommandAllowed, projectBuildCommand } from './build-allowlist.js';
 // Static discovery + contracts are solid-free entry points: importing the oumv
 // index here would evaluate the native runtime for a React-only project.
 import {
@@ -2304,9 +2303,10 @@ function workspaceDigest(rootDir: string): string {
         // verdict. The output goes to a temp directory, so certifying the capability
         // never dirties the project; a timeout is a failure, never a hanging call.
         const timeoutMs = Math.min(Math.max(Number(params?.timeoutMs) || 120_000, 1_000), 600_000);
-        const viteBin = path.join(rootDir, 'node_modules', '.bin', 'vite');
-        const outDir = path.join(os.tmpdir(), `oumv-build-${process.pid}-${Date.now()}`);
-        // §14.3: a client-supplied command wins; without one, run the project build.
+        // §14.3: a client-supplied command wins when allowlisted; without one,
+        // run what the project declared — policy `commands.build` first, then
+        // `scripts.build` through its package manager. Nothing declared is an
+        // honest skip, never our own `vite build` in place of the project build.
         const requested = typeof params?.command === 'string' ? params.command.trim() : '';
         if (requested && !buildCommandAllowed(rootDir, requested)) {
           return rpcError(id, ERR_SECURITY, `SECURITY_VIOLATION: build command is not allowlisted: ${requested}`, {
@@ -2314,11 +2314,20 @@ function workspaceDigest(rootDir: string): string {
             command: requested,
           });
         }
-        const command = requested
-          ? requested
-          : fs.existsSync(viteBin)
-            ? `${viteBin} build --outDir ${outDir} --emptyOutDir --logLevel error`
-            : 'npm run build --silent';
+        const selected = requested
+          ? { command: requested, source: 'client' as const }
+          : projectBuildCommand(rootDir);
+        if (!selected) {
+          return rpcSuccess(id, {
+            status: 'skipped',
+            command: 'none',
+            diagnostics: [],
+            skipReason:
+              'no build command is declared in this project; set commands.build (string or argv) in .tokensafe/oumv.json',
+            commandSource: 'none',
+          });
+        }
+        const command = selected.command;
         const started = Date.now();
         const outcome = await new Promise<{ code: number | null; output: string; timedOut: boolean }>((settle) => {
           let output = '';
@@ -2349,7 +2358,6 @@ function workspaceDigest(rootDir: string): string {
             settle({ code, output, timedOut: false });
           });
         });
-        fs.rmSync(outDir, { recursive: true, force: true });
         const diagnostics: Array<Record<string, unknown>> = [];
         if (outcome.timedOut) {
           diagnostics.push({ severity: 'error', source: 'build', message: `build exceeded ${timeoutMs} ms`, tool: command });
@@ -2371,6 +2379,7 @@ function workspaceDigest(rootDir: string): string {
         return rpcSuccess(id, {
           status: outcome.timedOut || outcome.code !== 0 ? 'failed' : 'passed',
           command,
+          commandSource: selected.source,
           diagnostics,
           durationMs: Date.now() - started,
         });
