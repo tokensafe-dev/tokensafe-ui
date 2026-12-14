@@ -7,3 +7,9 @@ allowBuilds:
   esbuild: true
   lmdb: false
   msgpackr-extract: false
+
+overrides:
+  cross-spawn: '>=7.1.1'
+  css-what: '>=8.1.0'
+  esbuild: '>=0.28.1'
+  vite: '>=6.4.4 <8.0.0'
