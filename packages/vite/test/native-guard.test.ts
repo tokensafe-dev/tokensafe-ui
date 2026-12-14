@@ -156,4 +156,28 @@ describe('native RPC branch hardening', () => {
     });
     expect(res.statusCode).toBe(413);
   });
+
+  it('rejects non-JSON POST content-type with 415 and preserves file mode on mutate', async () => {
+    const rpc = mount(tokensafeUi({ requireAuth: false }));
+    const rejected = await callHttp(rpc, {
+      headers: { 'content-type': 'text/plain' },
+      body: { jsonrpc: '2.0', id: 9, method: 'get_status', params: {} },
+    });
+    expect(rejected.statusCode).toBe(415);
+
+    const targetPath = path.join(root, 'src', 'App.tsx');
+    fs.chmodSync(targetPath, 0o750);
+    const source = fs.readFileSync(targetPath, 'utf-8');
+    const version = crypto.createHash('sha256').update(source).digest('hex').slice(0, 16);
+    const ok = await callHttp(rpc, {
+      body: {
+        jsonrpc: '2.0',
+        id: 10,
+        method: 'oumv/mutate',
+        params: { path: 'src/App.tsx', patch: {}, expectedVersion: version },
+      },
+    });
+    expect(ok.statusCode).toBe(200);
+    expect(fs.statSync(targetPath).mode & 0o777).toBe(0o750);
+  });
 });

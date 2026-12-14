@@ -47,9 +47,10 @@ export function ReactBridge({
         }
         rootInstance.render(React ? React.createElement(Component, props) : Component(props));
       } else {
-        const dynamicImport = new Function('m', 'return import(m)') as (m: string) => Promise<any>;
-        dynamicImport('react-dom/client').then(({ createRoot }: any) => {
-          dynamicImport('react').then((ReactModule: any) => {
+        const reactDomClientId: string = 'react-dom/client';
+        const reactId: string = 'react';
+        import(/* @vite-ignore */ reactDomClientId).then(({ createRoot }: any) => {
+          import(/* @vite-ignore */ reactId).then((ReactModule: any) => {
             if (!rootInstance) {
               rootInstance = createRoot(el);
             }

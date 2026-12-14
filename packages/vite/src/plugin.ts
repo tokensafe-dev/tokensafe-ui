@@ -665,6 +665,19 @@ export function tokensafeUi(options: TokensafeUiPluginOptions = {}): Plugin {
           res.end(JSON.stringify({ error: 'Method not allowed' }));
           return;
         }
+        const contentType = String(req.headers['content-type'] || '');
+        if (!contentType.toLowerCase().includes('application/json')) {
+          res.setHeader('Content-Type', 'application/json');
+          res.statusCode = 415;
+          res.end(
+            JSON.stringify({
+              jsonrpc: '2.0',
+              id: null,
+              error: { code: -32600, message: `Invalid Request: unsupported content-type ${contentType || 'none'}` },
+            })
+          );
+          return;
+        }
 
         // The native endpoint accepts small JSON-RPC frames only; 1 MiB is two
         // orders of magnitude above a patch and keeps a hostile page from
@@ -947,8 +960,12 @@ export function tokensafeUi(options: TokensafeUiPluginOptions = {}): Plugin {
                   );
                   break;
                 }
+                let mode = 0o600;
+                try {
+                  mode = fs.statSync(resolvedPath).mode & 0o777;
+                } catch {}
                 const tmpPath = `${resolvedPath}.tmp-${process.pid}-${Date.now()}`;
-                fs.writeFileSync(tmpPath, patchResult.code, { encoding: 'utf-8', mode: 0o600 });
+                fs.writeFileSync(tmpPath, patchResult.code, { encoding: 'utf-8', mode });
                 fs.renameSync(tmpPath, resolvedPath);
                 res.end(
                   JSON.stringify({
@@ -1165,8 +1182,12 @@ export function tokensafeUi(options: TokensafeUiPluginOptions = {}): Plugin {
                 }
 
                 // Write modified file atomically, never a truncated in-place write.
+                let mode = 0o600;
+                try {
+                  mode = fs.statSync(resolvedPath).mode & 0o777;
+                } catch {}
                 const tmpPath = `${resolvedPath}.tmp-${process.pid}-${Date.now()}`;
-                fs.writeFileSync(tmpPath, patchResult.code, { encoding: 'utf-8', mode: 0o600 });
+                fs.writeFileSync(tmpPath, patchResult.code, { encoding: 'utf-8', mode });
                 fs.renameSync(tmpPath, resolvedPath);
 
                 // Trigger Vite HMR & SSR reload

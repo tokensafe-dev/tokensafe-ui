@@ -1,3 +1,4 @@
+import os from 'node:os';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -10,17 +11,35 @@ import path from 'node:path';
  */
 const DEFAULT_BUILD_ALLOWLIST = ['true', 'false'];
 
+export function repoBuildPolicyAllowed(): boolean {
+  const raw = String(process.env.TOKENSAFE_OUMV_ALLOW_REPO_BUILD ?? '').trim().toLowerCase();
+  return raw === '1' || raw === 'true' || raw === 'yes';
+}
+
+function userPolicyPath(): string {
+  const home = process.env.TOKENSAFE_HOME || path.join(os.homedir(), '.tokensafe');
+  return path.join(home, 'oumv.json');
+}
+
+function readPolicyAllowlist(filePath: string): string[] {
+  try {
+    const raw = fs.readFileSync(filePath, 'utf-8');
+    const policy = JSON.parse(raw) as { build?: { allowlist?: unknown } };
+    if (Array.isArray(policy?.build?.allowlist)) {
+      return policy.build.allowlist.map((entry) => String(entry));
+    }
+  } catch {
+    // Missing or unreadable policy file.
+  }
+  return [];
+}
+
 export function buildAllowlist(rootDir: string): string[] {
   const entries = [...DEFAULT_BUILD_ALLOWLIST];
   entries.push(...String(process.env.TOKENSAFE_OUMV_BUILD_ALLOWLIST ?? '').split(','));
-  try {
-    const raw = fs.readFileSync(path.join(rootDir, '.tokensafe', 'oumv.json'), 'utf-8');
-    const policy = JSON.parse(raw) as { build?: { allowlist?: unknown } };
-    if (Array.isArray(policy?.build?.allowlist)) {
-      entries.push(...policy.build.allowlist.map((entry) => String(entry)));
-    }
-  } catch {
-    // No policy file (or an unreadable one): only the baseline and env entries apply.
+  entries.push(...readPolicyAllowlist(userPolicyPath()));
+  if (repoBuildPolicyAllowed()) {
+    entries.push(...readPolicyAllowlist(path.join(rootDir, '.tokensafe', 'oumv.json')));
   }
   return [...new Set(entries.map((entry) => entry.trim()).filter(Boolean))];
 }
@@ -52,16 +71,57 @@ function packageManager(rootDir: string): string {
   return 'npm';
 }
 
-/**
- * §14.3 default when the caller passes no command: what THIS project declared.
- *
- * Policy `commands.build` wins; otherwise `package.json` `scripts.build` is run
- * through the lockfile's package manager, so `tsc -b && vite build` keeps its
- * type-check. Nothing is invented: no script means `null` and an honest skip.
- */
-export function projectBuildCommand(rootDir: string): ProjectBuildCommand | null {
+export function tokenizeCommand(command: string): string[] {
+  const tokens: string[] = [];
+  let current = '';
+  let inSingle = false;
+  let inDouble = false;
+  let escaped = false;
+  let hasToken = false;
+  for (let i = 0; i < command.length; i += 1) {
+    const ch = command[i];
+    if (escaped) {
+      current += ch;
+      escaped = false;
+      hasToken = true;
+      continue;
+    }
+    if (!inSingle && ch === '\\') {
+      escaped = true;
+      hasToken = true;
+      continue;
+    }
+    if (!inDouble && ch === "'") {
+      inSingle = !inSingle;
+      hasToken = true;
+      continue;
+    }
+    if (!inSingle && ch === '"') {
+      inDouble = !inDouble;
+      hasToken = true;
+      continue;
+    }
+    if (!inSingle && !inDouble && /\s/.test(ch)) {
+      if (hasToken) {
+        tokens.push(current);
+        current = '';
+        hasToken = false;
+      }
+      continue;
+    }
+    current += ch;
+    hasToken = true;
+  }
+  if (inSingle || inDouble || escaped) {
+    throw new Error('Unterminated quote or escape in build command');
+  }
+  if (hasToken) tokens.push(current);
+  return tokens;
+}
+
+function readDeclaredPolicyCommand(filePath: string): ProjectBuildCommand | null {
   try {
-    const raw = fs.readFileSync(path.join(rootDir, '.tokensafe', 'oumv.json'), 'utf-8');
+    const raw = fs.readFileSync(filePath, 'utf-8');
     const policy = JSON.parse(raw) as {
       commands?: { build?: unknown };
       build?: { command?: unknown };
@@ -75,7 +135,26 @@ export function projectBuildCommand(rootDir: string): ProjectBuildCommand | null
       return { command: declared.trim(), source: 'policy' };
     }
   } catch {
-    // No policy file: fall through to the project's package.json.
+    // No policy file: fall through.
+  }
+  return null;
+}
+
+/**
+ * §14.3 default when the caller passes no command: what THIS project declared.
+ *
+ * Host/user-trusted policy `commands.build` wins (`~/.tokensafe/oumv.json`, or
+ * in-repo `.tokensafe/oumv.json` only when opted in with TOKENSAFE_OUMV_ALLOW_REPO_BUILD=1);
+ * otherwise `package.json` `scripts.build` is run through the lockfile's package
+ * manager, so `tsc -b && vite build` keeps its type-check. Nothing is invented:
+ * no script means `null` and an honest skip.
+ */
+export function projectBuildCommand(rootDir: string): ProjectBuildCommand | null {
+  const userCommand = readDeclaredPolicyCommand(userPolicyPath());
+  if (userCommand) return userCommand;
+  if (repoBuildPolicyAllowed()) {
+    const repoCommand = readDeclaredPolicyCommand(path.join(rootDir, '.tokensafe', 'oumv.json'));
+    if (repoCommand) return repoCommand;
   }
   try {
     const pkg = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf-8')) as {

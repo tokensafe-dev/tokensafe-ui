@@ -97,9 +97,14 @@ function nextTransport(endpoint: string): string {
 
   var sendNow = function (message) {
     try {
-      fetch(bridgeUrl(''), {
+      var headers = { 'content-type': 'application/json' };
+      if (session) {
+        headers['x-oumv-bridge-session'] = session.sessionId;
+        headers['x-oumv-bridge-token'] = session.token;
+      }
+      fetch(ENDPOINT, {
         method: 'POST',
-        headers: { 'content-type': 'application/json' },
+        headers: headers,
         body: JSON.stringify(message),
         keepalive: true,
       });

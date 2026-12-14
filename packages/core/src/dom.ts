@@ -746,26 +746,19 @@ function renderVNode(node: AgentChild, instance?: ComponentInstance<any, any, an
     }
 
     if (key === 'innerHTML') {
-      if (typeof value === 'function') {
-        const stop = effect(() => {
-          el.innerHTML = String(value());
-        }, {
-          name: `dom:${el.tagName.toLowerCase()}.innerHTML`,
-          kind: 'dom_binding',
-        });
-        if (cleanups) cleanups.add(stop);
-      } else {
-        el.innerHTML = String(value);
-      }
       continue;
     }
 
-    if (key.startsWith('on') && typeof value === 'function') {
-      const eventName = key.slice(2).toLowerCase();
-      el.addEventListener(eventName, value);
-      if ((value as any)?._actionName && !vnode.props['data-agent-action']) {
-        el.setAttribute('data-agent-action', (value as any)._actionName);
+    const lowerKey = key.toLowerCase();
+    if (lowerKey.startsWith('on')) {
+      if (typeof value === 'function') {
+        const eventName = lowerKey.slice(2);
+        el.addEventListener(eventName, value);
+        if ((value as any)?._actionName && !vnode.props['data-agent-action']) {
+          el.setAttribute('data-agent-action', (value as any)._actionName);
+        }
       }
+      continue;
     } else if (key === 'class' || key === 'className') {
       if (typeof value === 'function') {
         const agentId = el.getAttribute('data-agent-id') || el.tagName.toLowerCase();
@@ -807,7 +800,9 @@ function renderVNode(node: AgentChild, instance?: ComponentInstance<any, any, an
           if (val) el.setAttribute(key, '');
           else el.removeAttribute(key);
         } else {
-          el.setAttribute(key, String(val));
+          const strVal = String(val);
+          if (isUnsafeUrlAttr(key, strVal)) el.removeAttribute(key);
+          else el.setAttribute(key, strVal);
         }
       }, {
         name: `dom:${agentId}.${key}`,
@@ -815,7 +810,10 @@ function renderVNode(node: AgentChild, instance?: ComponentInstance<any, any, an
       });
       if (cleanups) cleanups.add(stop);
     } else if (value !== false && value !== null && value !== undefined) {
-      el.setAttribute(key, value === true ? '' : String(value));
+      const strVal = value === true ? '' : String(value);
+      if (!isUnsafeUrlAttr(key, strVal)) {
+        el.setAttribute(key, strVal);
+      }
     }
   }
 
@@ -913,7 +911,7 @@ export function renderToString(instanceOrVNode: ComponentInstance<any, any, any>
       stateSnapshot[k] = sig.peek();
     }
 
-    const stateScript = `<script id="__TOKENSAFE_UI_STATE__" type="application/json">${JSON.stringify({
+    const stateScript = `<script id="__TOKENSAFE_UI_STATE__" type="application/json">${serializeJsonForScript({
       [instance.id]: stateSnapshot,
     })}</script>`;
 
@@ -1007,9 +1005,21 @@ function vnodeToString(node: AgentChild): string {
     return vnodeToString(targetType(vnode.props));
   }
 
+  const safeTag = typeof vnode.type === 'string' && SAFE_IDENT.test(vnode.type) ? vnode.type : 'div';
   const attrs: string[] = [];
   for (let [key, value] of Object.entries(vnode.props || {})) {
-    if (key === 'children' || key.startsWith('on')) continue;
+    const lowerKey = key.toLowerCase();
+    if (
+      key === 'children' ||
+      key === 'dangerouslySetInnerHTML' ||
+      key === 'innerHTML' ||
+      key === 'ref' ||
+      key === 'key' ||
+      lowerKey.startsWith('on')
+    ) {
+      continue;
+    }
+    if (!SAFE_ATTR.test(key)) continue;
     if (typeof value === 'function') {
       try {
         value = value();
@@ -1022,21 +1032,42 @@ function vnodeToString(node: AgentChild): string {
     } else if (typeof value === 'boolean') {
       if (value) attrs.push(key);
     } else if (value !== null && value !== undefined) {
-      attrs.push(`${key}="${escapeHtml(String(value))}"`);
+      const strVal = String(value);
+      if (isUnsafeUrlAttr(key, strVal)) continue;
+      attrs.push(`${key}="${escapeHtml(strVal)}"`);
     }
   }
 
   const attrStr = attrs.length > 0 ? ' ' + attrs.join(' ') : '';
   if (vnode.props?.dangerouslySetInnerHTML?.__html) {
-    return `<${vnode.type}${attrStr}>${vnode.props.dangerouslySetInnerHTML.__html}</${vnode.type}>`;
-  }
-  if (vnode.props?.innerHTML) {
-    const raw = typeof vnode.props.innerHTML === 'function' ? vnode.props.innerHTML() : vnode.props.innerHTML;
-    return `<${vnode.type}${attrStr}>${raw}</${vnode.type}>`;
+    return `<${safeTag}${attrStr}>${vnode.props.dangerouslySetInnerHTML.__html}</${safeTag}>`;
   }
   const childrenStr = childrenList.map(vnodeToString).join('');
 
-  return `<${vnode.type}${attrStr}>${childrenStr}</${vnode.type}>`;
+  return `<${safeTag}${attrStr}>${childrenStr}</${safeTag}>`;
+}
+
+const SAFE_IDENT = /^[A-Za-z][A-Za-z0-9:-]*$/;
+const SAFE_ATTR = /^[A-Za-z_:][A-Za-z0-9_.:-]*$/;
+const URL_ATTRS = new Set(['href', 'src', 'action', 'formaction', 'xlink:href', 'poster']);
+
+function isUnsafeUrlAttr(key: string, value: string): boolean {
+  if (!URL_ATTRS.has(key.toLowerCase())) return false;
+  const normalized = value.replace(/[\u0000-\u0020\u007f]+/g, '').toLowerCase();
+  return (
+    normalized.startsWith('javascript:') ||
+    normalized.startsWith('vbscript:') ||
+    normalized.startsWith('data:text/html')
+  );
+}
+
+function serializeJsonForScript(value: unknown): string {
+  return JSON.stringify(value)
+    .replace(/</g, '\\u003c')
+    .replace(/>/g, '\\u003e')
+    .replace(/&/g, '\\u0026')
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029');
 }
 
 function escapeHtml(str: string): string {

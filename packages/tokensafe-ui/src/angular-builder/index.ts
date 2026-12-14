@@ -247,8 +247,12 @@ export function createBridgeMiddleware(options: BridgeMiddlewareOptions): Bridge
       return;
     }
 
-    const sessionId = query.get('session') || '';
-    const token = query.get('t') || '';
+    const headerVal = (name: string): string => {
+      const raw = (req.headers || {})[name];
+      return Array.isArray(raw) ? String(raw[0] || '') : String(raw || '');
+    };
+    const sessionId = headerVal('x-oumv-bridge-session') || query.get('session') || '';
+    const token = headerVal('x-oumv-bridge-token') || query.get('t') || '';
 
     // GET without a session is the SSE stream registration; with one it is the stream itself.
     if ((req.method || 'GET').toUpperCase() === 'GET') {

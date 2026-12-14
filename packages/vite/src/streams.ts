@@ -89,33 +89,45 @@ interface Frame {
   size: number;
 }
 
-function decodeFrame(buffer: Buffer): Frame | null {
-  if (buffer.length < 2) return null;
+type FrameResult = { frame: Frame } | { incomplete: true } | { errorCode: number; errorReason: string };
+
+function decodeFrame(buffer: Buffer): FrameResult {
+  if (buffer.length < 2) return { incomplete: true };
   const first = buffer[0];
   const second = buffer[1];
   const fin = (first & 0x80) !== 0;
   const opcode = first & 0x0f;
   const masked = (second & 0x80) !== 0;
+  if (!masked) {
+    return { errorCode: 1002, errorReason: 'unmasked client frame' };
+  }
   let length = second & 0x7f;
   let offset = 2;
   if (length === 126) {
-    if (buffer.length < 4) return null;
+    if (buffer.length < 4) return { incomplete: true };
     length = buffer.readUInt16BE(2);
     offset = 4;
   } else if (length === 127) {
-    if (buffer.length < 10) return null;
-    length = Number(buffer.readBigUInt64BE(2));
+    if (buffer.length < 10) return { incomplete: true };
+    const bigLen = buffer.readBigUInt64BE(2);
+    if (bigLen > BigInt(MAX_WS_MESSAGE_BYTES)) {
+      return { errorCode: 1009, errorReason: 'message too big' };
+    }
+    length = Number(bigLen);
     offset = 10;
+  }
+  if (length > MAX_WS_MESSAGE_BYTES) {
+    return { errorCode: 1009, errorReason: 'message too big' };
   }
   const maskOffset = offset;
   if (masked) offset += 4;
-  if (buffer.length < offset + length) return null;
+  if (buffer.length < offset + length) return { incomplete: true };
   let payload = buffer.subarray(offset, offset + length);
   if (masked) {
     const mask = buffer.subarray(maskOffset, maskOffset + 4);
     payload = Buffer.from(payload.map((byte, i) => byte ^ mask[i % 4]));
   }
-  return { fin, opcode, payload, size: offset + length };
+  return { frame: { fin, opcode, payload, size: offset + length } };
 }
 
 /** §2.2 body ceiling mirrored on the WS binding: a frame or a fragmented
@@ -168,10 +180,36 @@ class WebSocketPeer {
   }
 
   private feed(chunk: Buffer): void {
+    if (this.closed) return;
+    if (this.buffer.length + chunk.length > MAX_WS_MESSAGE_BYTES + 14) {
+      // Bound pre-parse buffering before concatenation if incomplete header exceeds ceiling.
+      const probe = Buffer.concat([this.buffer, chunk.subarray(0, Math.max(0, 14 - this.buffer.length))]);
+      const head = decodeFrame(probe);
+      if ('errorCode' in head) {
+        this.buffer = Buffer.alloc(0);
+        this.fragments = [];
+        this.close(head.errorCode, head.errorReason);
+        return;
+      }
+    }
     this.buffer = Buffer.concat([this.buffer, chunk]);
     for (;;) {
-      const frame = decodeFrame(this.buffer);
-      if (!frame) return;
+      const decoded = decodeFrame(this.buffer);
+      if ('incomplete' in decoded) {
+        if (this.buffer.length > MAX_WS_MESSAGE_BYTES + 14) {
+          this.buffer = Buffer.alloc(0);
+          this.fragments = [];
+          this.close(1009, 'message too big');
+        }
+        return;
+      }
+      if ('errorCode' in decoded) {
+        this.buffer = Buffer.alloc(0);
+        this.fragments = [];
+        this.close(decoded.errorCode, decoded.errorReason);
+        return;
+      }
+      const frame = decoded.frame;
       this.buffer = this.buffer.subarray(frame.size);
       if (frame.opcode === 0x8) {
         this.close(1000);

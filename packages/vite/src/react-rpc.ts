@@ -5,7 +5,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 import * as parser from '@babel/parser';
-import { buildCommandAllowed, projectBuildCommand } from './build-allowlist.js';
+import { buildCommandAllowed, projectBuildCommand, tokenizeCommand } from './build-allowlist.js';
 // Static discovery + contracts are solid-free entry points: importing the oumv
 // index here would evaluate the native runtime for a React-only project.
 import {
@@ -446,7 +446,44 @@ function extractSymbolRange(source: string, symbolName: string): { source: strin
 }
 
 /* §12: credential names every OUMV runtime refuses, even inside the workspace. */
-const SENSITIVE_FILE = /(^|[\\/])(\.env(\..*)?|\.git([\\/]|$)|id_rsa|id_ed25519|\.npmrc|\.pypirc|credentials\.json|secrets\.ya?ml|\.tokensafe[\\/]keys)($|[\\/])|\.(pem|key)$/i;
+const SENSITIVE_FILE = /(^|[\\/])(\.env(\..*)?|id_rsa|id_ed25519|\.npmrc|\.pypirc|credentials\.json|secrets\.ya?ml)($|[\\/])|(^|[\\/])(\.git|\.tokensafe[\\/]keys)([\\/]|$)|\.(pem|key)$/i;
+
+function realpathSegments(resolved: string, seen: Set<string> = new Set()): string {
+  const root = path.parse(resolved).root;
+  const segments = path.relative(root, resolved).split(path.sep).filter(Boolean);
+  let current = root;
+  for (let i = 0; i < segments.length; i += 1) {
+    const candidate = path.join(current, segments[i]);
+    let info: fs.Stats | undefined;
+    try {
+      info = fs.lstatSync(candidate, { throwIfNoEntry: false });
+    } catch {
+      return candidate;
+    }
+    if (!info) {
+      return path.join(candidate, ...segments.slice(i + 1));
+    }
+    if (!info.isSymbolicLink()) {
+      current = candidate;
+      continue;
+    }
+    try {
+      current = fs.realpathSync(candidate);
+    } catch (error: any) {
+      if (error?.code !== 'ENOENT') throw error;
+      if (seen.has(candidate)) {
+        throw new Error(`Security Violation: Symlink loop blocked for '${resolved}'.`);
+      }
+      seen.add(candidate);
+      const rawTarget = fs.readlinkSync(candidate);
+      const target = path.isAbsolute(rawTarget)
+        ? path.normalize(rawTarget)
+        : path.resolve(path.dirname(candidate), rawTarget);
+      current = realpathSegments(target, seen);
+    }
+  }
+  return path.resolve(current);
+}
 
 /**
  * Realpath jail for every file operation the controller performs. Same semantics
@@ -454,16 +491,11 @@ const SENSITIVE_FILE = /(^|[\\/])(\.env(\..*)?|\.git([\\/]|$)|id_rsa|id_ed25519|
  * a path cost ~200-400 ms on the first getSource/observe L3.
  */
 function validateProjectPath(inputPath: string, projectRoot: string): string {
-  let canonicalRoot = path.resolve(projectRoot);
-  try {
-    if (fs.existsSync(canonicalRoot)) canonicalRoot = fs.realpathSync(canonicalRoot);
-  } catch {}
-  let resolved = path.isAbsolute(inputPath)
+  const canonicalRoot = realpathSegments(path.resolve(projectRoot));
+  const rawTarget = path.isAbsolute(inputPath)
     ? path.resolve(inputPath)
     : path.resolve(canonicalRoot, inputPath);
-  try {
-    if (fs.existsSync(resolved)) resolved = fs.realpathSync(resolved);
-  } catch {}
+  const resolved = realpathSegments(rawTarget);
   const rootWithSep = canonicalRoot.endsWith(path.sep) ? canonicalRoot : canonicalRoot + path.sep;
   if (resolved !== canonicalRoot && !resolved.startsWith(rootWithSep)) {
     throw new Error(
@@ -2328,11 +2360,24 @@ function workspaceDigest(rootDir: string): string {
           });
         }
         const command = selected.command;
+        let argv: string[];
+        try {
+          argv = tokenizeCommand(command);
+        } catch (err: any) {
+          return rpcError(id, ERR_INVALID_PARAMS, err?.message ?? 'invalid build command');
+        }
+        if (argv.length === 0) {
+          return rpcError(id, ERR_INVALID_PARAMS, 'build command is empty');
+        }
         const started = Date.now();
         const outcome = await new Promise<{ code: number | null; output: string; timedOut: boolean }>((settle) => {
           let output = '';
           let done = false;
-          const child = spawn(command, { cwd: rootDir, shell: true, env: { ...process.env, CI: '1', FORCE_COLOR: '0' } });
+          const child = spawn(argv[0], argv.slice(1), {
+            cwd: rootDir,
+            shell: false,
+            env: { ...process.env, CI: '1', FORCE_COLOR: '0' },
+          });
           const timer = setTimeout(() => {
             if (done) return;
             done = true;

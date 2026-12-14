@@ -116,10 +116,18 @@ export function Link(props: LinkProps): AgentChild {
     }
   };
 
+  const normalizedHref = String(href ?? '').replace(/[\u0000-\u0020\u007f]+/g, '').toLowerCase();
+  const safeHref =
+    normalizedHref.startsWith('javascript:') ||
+    normalizedHref.startsWith('vbscript:') ||
+    normalizedHref.startsWith('data:text/html')
+      ? '#'
+      : href;
+
   return h(
     'a',
     {
-      href,
+      href: safeHref,
       class: classVal,
       onClick: handleClick,
       ...rest,

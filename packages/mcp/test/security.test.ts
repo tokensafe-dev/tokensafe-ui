@@ -1,3 +1,6 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { describe, it, expect } from 'vitest';
 import { validateWorkspacePath, checkSecretLeak } from '../src/index.js';
 
@@ -26,7 +29,7 @@ describe('MCP Security Guard', () => {
   });
 
   it('refuses credential files even inside the workspace (§12)', () => {
-    for (const name of ['.env', '.env.local', 'id_rsa', 'id_ed25519', '.npmrc', '.pypirc', 'credentials.json', 'secrets.yaml']) {
+    for (const name of ['.env', '.env.local', '.git/config', 'id_rsa', 'id_ed25519', '.npmrc', '.pypirc', 'credentials.json', 'secrets.yaml']) {
       expect(() => validateWorkspacePath(name, root), name).toThrow('access to a credential file is blocked');
     }
   });
@@ -51,5 +54,21 @@ describe('MCP Security Guard', () => {
     const code = `export const UserCard = defineComponent({ id: 'user-card' });`;
     const check = checkSecretLeak(code);
     expect(check.hasLeak).toBe(false);
+  });
+
+  it('blocks symlink escapes even when target path does not yet exist', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tokensafe-mcp-sym-'));
+    const ws = path.join(tmp, 'workspace');
+    const outside = path.join(tmp, 'outside');
+    fs.mkdirSync(ws, { recursive: true });
+    fs.mkdirSync(outside, { recursive: true });
+    fs.symlinkSync(outside, path.join(ws, 'escape-link'), 'dir');
+    try {
+      expect(() => validateWorkspacePath('escape-link/new-subdir/evil.ts', ws)).toThrow(
+        'Security Violation: Path traversal blocked',
+      );
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
   });
 });

@@ -439,4 +439,49 @@ describe('@tokensafe-ui/vite - Vue OUMV support (wire 1.6.0)', () => {
     expect(batch.body[0].result.level).toBe('L0');
     expect(batch.body[1].error.code).toBe(-32601);
   });
+
+  it('refuses credential files and dangling symlink escapes on create/rename', async () => {
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'tokensafe-vue-outside-'));
+    fs.symlinkSync(outside, path.join(tmpDir, 'sym-out'), 'dir');
+    try {
+      const server = makeFakeServer();
+      const controller = createVueOumvController({ rootDir: tmpDir, server: server as any });
+
+      for (const secretPath of ['.git/config', 'certs/server.key']) {
+        const res: any = await rpcCall(controller, {
+          jsonrpc: '2.0',
+          id: secretPath,
+          method: 'oumv/getSource',
+          params: { path: secretPath },
+        });
+        expect(res.body.error?.code, secretPath).toBe(-32003);
+      }
+
+      const symlinkCreate: any = await rpcCall(controller, {
+        jsonrpc: '2.0',
+        id: 'sym-create',
+        method: 'oumv/applyEdit',
+        params: { path: 'sym-out/new-dir/evil.vue', mode: 'create', replacement: '<template />' },
+      });
+      expect(symlinkCreate.body.error?.code).toBe(-32003);
+
+      const appPath = path.join(tmpDir, 'src', 'App.vue');
+      const expectedVersion =
+        'sha256:' + crypto.createHash('sha256').update(fs.readFileSync(appPath, 'utf-8')).digest('hex');
+      const symlinkRename: any = await rpcCall(controller, {
+        jsonrpc: '2.0',
+        id: 'sym-rename',
+        method: 'oumv/applyEdit',
+        params: {
+          path: 'src/App.vue',
+          mode: 'rename',
+          renameTo: 'sym-out/renamed/App.vue',
+          expectedVersion,
+        },
+      });
+      expect(symlinkRename.body.error?.code).toBe(-32003);
+    } finally {
+      fs.rmSync(outside, { recursive: true, force: true });
+    }
+  });
 });

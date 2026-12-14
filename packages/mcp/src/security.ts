@@ -6,30 +6,56 @@ import path from 'node:path';
  * private key or a registry credential is never agent-visible source, even
  * inside the workspace (spec §12).
  */
-const SENSITIVE_FILE = /(^|[\\/])(\.env(\..*)?|\.git([\\/]|$)|id_rsa|id_ed25519|\.npmrc|\.pypirc|credentials\.json|secrets\.ya?ml|\.tokensafe[\\/]keys)($|[\\/])|\.(pem|key)$/i;
+const SENSITIVE_FILE = /(^|[\\/])(\.env(\..*)?|id_rsa|id_ed25519|\.npmrc|\.pypirc|credentials\.json|secrets\.ya?ml)($|[\\/])|(^|[\\/])(\.git|\.tokensafe[\\/]keys)([\\/]|$)|\.(pem|key)$/i;
+
+function realpathSegments(resolved: string, seen: Set<string> = new Set()): string {
+  const root = path.parse(resolved).root;
+  const segments = path.relative(root, resolved).split(path.sep).filter(Boolean);
+  let current = root;
+  for (let i = 0; i < segments.length; i += 1) {
+    const candidate = path.join(current, segments[i]);
+    let info: fs.Stats | undefined;
+    try {
+      info = fs.lstatSync(candidate, { throwIfNoEntry: false });
+    } catch {
+      return candidate;
+    }
+    if (!info) {
+      return path.join(candidate, ...segments.slice(i + 1));
+    }
+    if (!info.isSymbolicLink()) {
+      current = candidate;
+      continue;
+    }
+    try {
+      current = fs.realpathSync(candidate);
+    } catch (error: any) {
+      if (error?.code !== 'ENOENT') throw error;
+      if (seen.has(candidate)) {
+        throw new Error(`Security Violation: Symlink loop blocked for '${resolved}'.`);
+      }
+      seen.add(candidate);
+      const rawTarget = fs.readlinkSync(candidate);
+      const target = path.isAbsolute(rawTarget)
+        ? path.normalize(rawTarget)
+        : path.resolve(path.dirname(candidate), rawTarget);
+      current = realpathSegments(target, seen);
+    }
+  }
+  return path.resolve(current);
+}
 
 /**
  * Workspace Boundary Guard with Canonical Symlink Resolution.
  * Ensures all file operations remain strictly confined within the project workspace,
- * blocking directory traversal and symlink escapes.
+ * blocking directory traversal and symlink escapes (including non-existent targets).
  */
 export function validateWorkspacePath(inputPath: string, projectRoot: string): string {
-  let canonicalRoot = path.resolve(projectRoot);
-  try {
-    if (fs.existsSync(canonicalRoot)) {
-      canonicalRoot = fs.realpathSync(canonicalRoot);
-    }
-  } catch {}
-
-  let resolvedTarget = path.isAbsolute(inputPath)
+  const canonicalRoot = realpathSegments(path.resolve(projectRoot));
+  const rawTarget = path.isAbsolute(inputPath)
     ? path.resolve(inputPath)
     : path.resolve(canonicalRoot, inputPath);
-
-  try {
-    if (fs.existsSync(resolvedTarget)) {
-      resolvedTarget = fs.realpathSync(resolvedTarget);
-    }
-  } catch {}
+  const resolvedTarget = realpathSegments(rawTarget);
 
   const rootWithSep = canonicalRoot.endsWith(path.sep) ? canonicalRoot : canonicalRoot + path.sep;
   if (resolvedTarget !== canonicalRoot && !resolvedTarget.startsWith(rootWithSep)) {

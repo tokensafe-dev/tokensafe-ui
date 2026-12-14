@@ -48,7 +48,8 @@ export interface OumvRequestGuard {
   corsHeaders(decision: OumvGuardDecision): Record<string, string>;
 }
 
-export const OUMV_CORS_ALLOW_HEADERS = 'Content-Type, Authorization, X-OUMV-Auth-Token, X-OUMV-Session-Token, Last-Event-ID';
+export const OUMV_CORS_ALLOW_HEADERS =
+  'Content-Type, Authorization, X-OUMV-Auth-Token, X-OUMV-Session-Token, X-OUMV-Bridge-Session, X-OUMV-Bridge-Token, Last-Event-ID';
 
 function splitList(value: string | undefined): string[] {
   if (!value) return [];

@@ -29,6 +29,8 @@ export interface BridgeBrokerOptions {
   ttlMs?: number;
   /** `connected` requires activity within this window. */
   connectedWindowMs?: number;
+  /** Maximum active registered sessions retained at once. */
+  maxSessions?: number;
 }
 
 function safeEqual(left: string, right: string): boolean {
@@ -42,10 +44,12 @@ export class BridgeBroker {
   private sessions = new Map<string, BridgeSession>();
   private ttlMs: number;
   private connectedWindowMs: number;
+  private maxSessions: number;
 
   constructor(options: BridgeBrokerOptions = {}) {
     this.ttlMs = options.ttlMs ?? 5 * 60 * 1000;
     this.connectedWindowMs = options.connectedWindowMs ?? 60 * 1000;
+    this.maxSessions = Math.max(1, options.maxSessions ?? 64);
   }
 
   private sweep(now = Date.now()): void {
@@ -56,6 +60,18 @@ export class BridgeBroker {
 
   register(url: string, title: string): BridgeSession {
     this.sweep();
+    while (this.sessions.size >= this.maxSessions) {
+      let oldestId: string | undefined;
+      let oldestSeen = Infinity;
+      for (const [id, existing] of this.sessions) {
+        if (existing.lastSeen < oldestSeen) {
+          oldestSeen = existing.lastSeen;
+          oldestId = id;
+        }
+      }
+      if (!oldestId) break;
+      this.sessions.delete(oldestId);
+    }
     const session: BridgeSession = {
       sessionId: crypto.randomUUID(),
       token: crypto.randomBytes(24).toString('base64url'),

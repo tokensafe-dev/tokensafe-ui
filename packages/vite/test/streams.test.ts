@@ -408,4 +408,68 @@ describe('OUMV streaming transports', () => {
     expect(JSON.parse(payload).id).toBe(7);
     socket.destroy();
   });
+
+  it('closes unmasked and oversized WebSocket client frames cleanly', async () => {
+    const url = new URL(harness.url);
+    const openUpgrade = async (): Promise<{ socket: net.Socket; waitClose: () => Promise<Buffer> }> => {
+      const socket = net.connect(Number(url.port), url.hostname);
+      let buffer = Buffer.alloc(0);
+      let closed = false;
+      socket.on('data', (chunk) => {
+        buffer = Buffer.concat([buffer, chunk]);
+      });
+      socket.on('close', () => {
+        closed = true;
+      });
+      socket.write(
+        `GET /__oumv/rpc HTTP/1.1\r\n` +
+          `Host: ${url.host}\r\n` +
+          `Upgrade: websocket\r\n` +
+          `Connection: Upgrade\r\n` +
+          `Sec-WebSocket-Version: 13\r\n` +
+          `Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n` +
+          `X-OUMV-Session-Token: ${TOKEN}\r\n\r\n`,
+      );
+      const deadline = Date.now() + 2000;
+      while (Date.now() < deadline && !buffer.includes('\r\n\r\n')) {
+        await new Promise((r) => setTimeout(r, 10));
+      }
+      buffer = Buffer.alloc(0);
+      return {
+        socket,
+        waitClose: async () => {
+          const end = Date.now() + 2000;
+          while (Date.now() < end && !closed) {
+            await new Promise((r) => setTimeout(r, 10));
+          }
+          expect(closed).toBe(true);
+          return buffer;
+        },
+      };
+    };
+
+    // Unmasked client frame -> Close 1002
+    const unmasked = await openUpgrade();
+    unmasked.socket.write(Buffer.from([0x81, 0x02, 0x7b, 0x7d]));
+    const unmaskedReply = await unmasked.waitClose();
+    expect(unmaskedReply[0] & 0x0f).toBe(0x8);
+    expect(unmaskedReply.readUInt16BE(2)).toBe(1002);
+    unmasked.socket.destroy();
+
+    // Oversized client frame header (> 8 MiB) -> Close 1009 before buffering payload
+    const oversized = await openUpgrade();
+    const header = Buffer.alloc(14);
+    header[0] = 0x81;
+    header[1] = 0x80 | 127;
+    header.writeBigUInt64BE(BigInt(9 * 1024 * 1024), 2);
+    header[10] = 1;
+    header[11] = 2;
+    header[12] = 3;
+    header[13] = 4;
+    oversized.socket.write(header);
+    const oversizedReply = await oversized.waitClose();
+    expect(oversizedReply[0] & 0x0f).toBe(0x8);
+    expect(oversizedReply.readUInt16BE(2)).toBe(1009);
+    oversized.socket.destroy();
+  });
 });
