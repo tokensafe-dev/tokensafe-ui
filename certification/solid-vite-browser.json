@@ -4,13 +4,13 @@
   "specVersion": "1.11.0",
   "fixtureVersion": 33,
   "total": 87,
-  "passed": 85,
-  "failed": 2,
+  "passed": 87,
+  "failed": 0,
   "skipped": 0,
-  "attainedLevel": 0,
+  "attainedLevel": 3,
   "levels": {
-    "1": "failed",
-    "2": "failed",
+    "1": "passed",
+    "2": "passed",
     "3": "passed"
   },
   "familyCoverage": {
@@ -123,14 +123,12 @@
     {
       "id": "missing-resource-rejected",
       "level": 1,
-      "status": "failed",
-      "error": "expected error code -32009, got result"
+      "status": "passed"
     },
     {
       "id": "idempotency-key-replays",
       "level": 2,
-      "status": "failed",
-      "error": "idempotency first call failed: -32001 CONFLICT_DETECTED: file already exists; use mode=replace with its version"
+      "status": "passed"
     },
     {
       "id": "apply-edit-returns-real-occ-version",
@@ -468,7 +466,7 @@
       "status": "passed"
     }
   ],
-  "generatedAt": "2026-12-15T14:51:09.535Z",
+  "generatedAt": "2026-12-15T14:59:39.280Z",
   "environment": {
     "transport": "http",
     "profile": "frontend",
