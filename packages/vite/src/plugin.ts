@@ -239,8 +239,29 @@ function writeRuntimeDescriptor(
   writeWorkspaceRuntimeDescriptor(rootDir, 'frontend', frontendEntry);
 }
 
+const PRODUCTION_ENV_VALUES = new Set(['production', 'prod', 'staging']);
+
+function isProductionDeployment(env: Record<string, string | undefined> = process.env): boolean {
+  for (const key of ['NODE_ENV', 'APP_ENV', 'ENVIRONMENT']) {
+    const val = String(env[key] ?? '').trim().toLowerCase();
+    if (PRODUCTION_ENV_VALUES.has(val)) return true;
+  }
+  return false;
+}
+
+function isNonLoopbackBindHost(hostOption: unknown): boolean {
+  if (hostOption === true) return true;
+  if (typeof hostOption !== 'string') return false;
+  const trimmed = hostOption.trim().toLowerCase();
+  if (!trimmed) return false;
+  if (trimmed === '0.0.0.0' || trimmed === '::' || trimmed === '[::]') return true;
+  return !['localhost', '127.0.0.1', '::1', '[::1]'].includes(trimmed);
+}
+
 export function tokensafeUi(options: TokensafeUiPluginOptions = {}): Plugin {
-  const enableRpc = options.enableRpc !== false;
+  const allowProd = String(process.env.TOKENSAFE_OUMV_ALLOW_PROD ?? '').trim().toLowerCase();
+  const prodBlocked = isProductionDeployment() && allowProd !== '1' && allowProd !== 'true';
+  const enableRpc = options.enableRpc !== false && !prodBlocked;
   const configuredToken = resolveOumvSessionToken(options.sessionToken);
   const sessionToken = configuredToken || crypto.randomBytes(16).toString('hex');
   // Enforced by default even for the generated token: an unauthenticated OUMV
@@ -451,8 +472,31 @@ export function tokensafeUi(options: TokensafeUiPluginOptions = {}): Plugin {
 
         const guard = createGuard(requireAuth);
 
+        const configuredHost = server.config?.server?.host;
+        const nonLoopbackWithoutAuth = isNonLoopbackBindHost(configuredHost) && !requireAuth;
+
         const handleReactRpc = async (req: any, res: any) => {
+          if (nonLoopbackWithoutAuth) {
+            res.statusCode = 403;
+            res.setHeader('Content-Type', 'application/json');
+            res.end(
+              JSON.stringify({
+                jsonrpc: '2.0',
+                id: null,
+                error: {
+                  code: -32007,
+                  message: 'PERMISSION_DENIED: non-loopback OUMV binding requires auth',
+                  data: { reason: 'token_required_non_loopback' },
+                },
+              })
+            );
+            return;
+          }
           if (!admitOumvHttp(guard, req, res)) return;
+          if (!readOnly && !isAuthorized(req)) {
+            denyUnauthorized(res);
+            return;
+          }
           if (req.method !== 'POST') {
             res.statusCode = 405;
             res.setHeader('Content-Type', 'application/json');
@@ -555,12 +599,12 @@ export function tokensafeUi(options: TokensafeUiPluginOptions = {}): Plugin {
               res.statusCode = out.statusCode;
               res.end(JSON.stringify(out.body));
             } catch (err: any) {
-              res.statusCode = 400;
+              res.statusCode = 200;
               res.end(
                 JSON.stringify({
                   jsonrpc: '2.0',
-                  id: null,
-                  error: { code: -32700, message: `Parse error: ${err.message}` },
+                  id: Array.isArray(payload) ? null : (payload?.id ?? null),
+                  error: { code: -32603, message: `INTERNAL_ERROR: ${err?.message ?? err}` },
                 })
               );
             }
@@ -603,6 +647,7 @@ export function tokensafeUi(options: TokensafeUiPluginOptions = {}): Plugin {
             url: `${scheme}://localhost:${boundPort}/__oumv/rpc`,
             sseUrl: `${scheme}://localhost:${boundPort}/__oumv/events`,
             wsUrl: `${secure ? 'wss' : 'ws'}://localhost:${boundPort}/__oumv/rpc`,
+            authToken: sessionToken,
             sessionToken,
             capabilities: {
               observeLevels: ['L0', 'L1', 'L2', 'L3', 'L4'],

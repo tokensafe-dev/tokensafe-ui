@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { applyPatchHunks, type PatchHunkInput } from './patch-hunks.js';
+import { writeFileAtomic } from './runtime-store.js';
 
 const ERR_INVALID_PARAMS = -32602;
 
@@ -62,7 +63,7 @@ const ERR_RESOURCE_NOT_FOUND = -32009;
 const ERR_VALIDATION_FAILED = -32011;
 const ERR_INTERNAL = -32603;
 
-const sha = (text: string) => 'sha256:' + crypto.createHash('sha256').update(text).digest('hex');
+const sha = (data: string | Buffer) => 'sha256:' + crypto.createHash('sha256').update(data).digest('hex');
 
 interface StagedItem {
   relPath: string;
@@ -98,12 +99,13 @@ export function applyEditBatch(options: BatchEditOptions): BatchEditOutcome {
       ({ ok: false as const, code, message, data: { ...data, editIndex: index, path: relPath } });
 
     if (!relPath) return itemError(ERR_VALIDATION_FAILED, `VALIDATION_FAILED: edit ${index} has no path`, { reason: 'path_required' });
-    if (seen.has(relPath)) {
+    const normalizedRel = path.posix.normalize(relPath.replace(/\\/g, '/')).replace(/^\.\//, '');
+    if (seen.has(normalizedRel)) {
       return itemError(ERR_VALIDATION_FAILED, `VALIDATION_FAILED: edit ${index} repeats path ${JSON.stringify(relPath)}`, {
         reason: 'duplicate_path',
       });
     }
-    seen.add(relPath);
+    seen.add(normalizedRel);
 
     const mode = String(raw.mode || 'replace').toLowerCase();
     // Revision v1.22: a scoped field needs its mode. A batch item only carries
@@ -124,7 +126,7 @@ export function applyEditBatch(options: BatchEditOptions): BatchEditOutcome {
     }
     if (mode !== 'replace' && mode !== 'create' && mode !== 'patch') {
       return itemError(ERR_UNSUPPORTED, `UNSUPPORTED_CAPABILITY: batch mode ${JSON.stringify(mode)} is not available`, {
-        reason: 'unsupported_batch_mode',
+        reason: 'unsupported_mode',
       });
     }
 
@@ -134,6 +136,12 @@ export function applyEditBatch(options: BatchEditOptions): BatchEditOutcome {
     } catch (error: any) {
       return itemError(ERR_SECURITY, String(error?.message || error));
     }
+    if (seen.has(absolute)) {
+      return itemError(ERR_VALIDATION_FAILED, `VALIDATION_FAILED: edit ${index} repeats path ${JSON.stringify(relPath)}`, {
+        reason: 'duplicate_path',
+      });
+    }
+    seen.add(absolute);
 
     const exists = fs.existsSync(absolute);
     if (mode === 'create') {
@@ -157,18 +165,9 @@ export function applyEditBatch(options: BatchEditOptions): BatchEditOutcome {
     }
 
     if (!exists) return itemError(ERR_RESOURCE_NOT_FOUND, `RESOURCE_NOT_FOUND: ${relPath} does not exist`);
-    const previous = fs.readFileSync(absolute, 'utf-8');
-    const currentVersion = sha(previous);
-    if (!raw.expectedVersion || typeof raw.expectedVersion !== 'string') {
-      return itemError(ERR_VALIDATION_FAILED, `VALIDATION_FAILED: edit ${index} needs expectedVersion`, {
-        reason: 'expected_version_required',
-      });
-    }
-    if (raw.expectedVersion !== currentVersion) {
-      return itemError(ERR_CONFLICT, `CONFLICT_DETECTED: ${relPath} version mismatch: expected ${raw.expectedVersion}, current is ${currentVersion}`, {
-        reason: 'version_mismatch',
-      });
-    }
+    const rawBytes = fs.readFileSync(absolute);
+    const previous = rawBytes.toString('utf-8');
+    const currentVersion = sha(rawBytes);
 
     if (mode === 'replace') {
       const text = String(raw.replacement ?? raw.source ?? '');
@@ -177,6 +176,16 @@ export function applyEditBatch(options: BatchEditOptions): BatchEditOutcome {
         options.syntaxCheck(text, relPath, absolute);
       } catch (error: any) {
         return itemError(ERR_SYNTAX, `SYNTAX_ERROR: pre-flight parse failed for ${relPath}: ${error?.message ?? error}`);
+      }
+      if (!raw.expectedVersion || typeof raw.expectedVersion !== 'string') {
+        return itemError(ERR_VALIDATION_FAILED, `VALIDATION_FAILED: edit ${index} needs expectedVersion`, {
+          reason: 'expected_version_required',
+        });
+      }
+      if (raw.expectedVersion !== currentVersion) {
+        return itemError(ERR_CONFLICT, `CONFLICT_DETECTED: ${relPath} version mismatch: expected ${raw.expectedVersion}, current is ${currentVersion}`, {
+          reason: 'version_mismatch',
+        });
       }
       staged.push({ relPath, absolute, mode, text, existed: true, previous });
       continue;
@@ -200,22 +209,31 @@ export function applyEditBatch(options: BatchEditOptions): BatchEditOutcome {
     } catch (error: any) {
       return itemError(ERR_SYNTAX, `SYNTAX_ERROR: pre-flight parse failed for ${relPath}: ${error?.message ?? error}`);
     }
+    if (!raw.expectedVersion || typeof raw.expectedVersion !== 'string') {
+      return itemError(ERR_VALIDATION_FAILED, `VALIDATION_FAILED: edit ${index} needs expectedVersion`, {
+        reason: 'expected_version_required',
+      });
+    }
+    if (raw.expectedVersion !== currentVersion) {
+      return itemError(ERR_CONFLICT, `CONFLICT_DETECTED: ${relPath} version mismatch: expected ${raw.expectedVersion}, current is ${currentVersion}`, {
+        reason: 'version_mismatch',
+      });
+    }
     staged.push({ relPath, absolute, mode, text, existed: true, previous, hunksApplied: hunks.length });
   }
 
   // Write phase: everything validated above, so a failure here is I/O, and the
-  // files already written are restored in reverse order (best effort).
+  // files already written are restored in reverse order atomically.
   const written: StagedItem[] = [];
   try {
     for (const item of staged) {
-      fs.mkdirSync(path.dirname(item.absolute), { recursive: true });
-      fs.writeFileSync(item.absolute, item.text, 'utf-8');
+      writeFileAtomic(item.absolute, item.text);
       written.push(item);
     }
   } catch (error: any) {
     for (const item of written.reverse()) {
       try {
-        if (item.existed && item.previous !== null) fs.writeFileSync(item.absolute, item.previous, 'utf-8');
+        if (item.existed && item.previous !== null) writeFileAtomic(item.absolute, item.previous);
         else fs.rmSync(item.absolute, { force: true });
       } catch {
         // A restore that fails leaves the workspace inconsistent; the error names it.

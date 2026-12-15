@@ -17,7 +17,7 @@ import { listOUMVComponentContracts, type OumvContractRecord, type OumvStreamTra
 // Loaded lazily: the React controller must not evaluate the native runtime (or its
 // solid-js dependency) just to serve observe/verify.
 const loadMcpTools = () => import('@tokensafe-ui/mcp');
-import { getCanonicalWorkspaceRoot, getGlobalContractsPath } from './runtime-store.js';
+import { getCanonicalWorkspaceRoot, getGlobalContractsPath, getOutOfRepoBackupDir, writeFileAtomic } from './runtime-store.js';
 import { applyEditBatch } from './batch-edit.js';
 import { applyPatchHunks } from './patch-hunks.js';
 import { isReadOnlyAbsentMethod } from './read-only.js';
@@ -2093,8 +2093,9 @@ function workspaceDigest(rootDir: string): string {
         if (!fs.existsSync(resolved)) {
           return rpcError(id, ERR_RESOURCE_NOT_FOUND, `File not found: ${relPath}`);
         }
-        const fullSource = fs.readFileSync(resolved, 'utf-8');
-        const version = 'sha256:' + crypto.createHash('sha256').update(fullSource).digest('hex');
+        const rawBytes = fs.readFileSync(resolved);
+        const fullSource = rawBytes.toString('utf-8');
+        const version = 'sha256:' + crypto.createHash('sha256').update(rawBytes).digest('hex');
 
         const ifVersion = String(params?.ifVersion || '').trim();
         if (ifVersion && ifVersion === version) {
@@ -2181,6 +2182,9 @@ function workspaceDigest(rootDir: string): string {
             return rpcError(id, ERR_SECURITY, err.message);
           }
           const exists = fs.existsSync(resolved) && fs.statSync(resolved).isFile();
+          const currentBytes = exists ? fs.readFileSync(resolved) : Buffer.alloc(0);
+          const currentText = exists ? currentBytes.toString('utf-8') : '';
+          const currentVersion = exists ? 'sha256:' + crypto.createHash('sha256').update(currentBytes).digest('hex') : '';
           if (mode === 'create') {
             if (expectedVersion) {
               return rpcError(id, ERR_VALIDATION_FAILED, 'VALIDATION_FAILED: expectedVersion must be omitted for mode=create', {
@@ -2194,12 +2198,19 @@ function workspaceDigest(rootDir: string): string {
                 path: relPath,
               });
             }
-          } else {
-            if (!exists) {
-              return rpcError(id, ERR_RESOURCE_NOT_FOUND, `File not found: ${relPath}`);
+          } else if (!exists) {
+            return rpcError(id, ERR_RESOURCE_NOT_FOUND, `File not found: ${relPath}`);
+          }
+          let syntaxCheck: Record<string, string> = { status: 'skipped', tool: '@babel/parser' };
+          if (mode !== 'delete' && mode !== 'rename') {
+            try {
+              validateSource(resolved, String(replacement));
+              syntaxCheck = { status: 'passed', tool: '@babel/parser' };
+            } catch (err: any) {
+              return rpcError(id, ERR_SYNTAX, `SYNTAX_ERROR: pre-flight parse failed: ${err.message}`);
             }
-            const currentText = fs.readFileSync(resolved, 'utf-8');
-            const currentVersion = 'sha256:' + crypto.createHash('sha256').update(currentText).digest('hex');
+          }
+          if (mode !== 'create') {
             if (!expectedVersion || typeof expectedVersion !== 'string') {
               return rpcError(id, ERR_VALIDATION_FAILED, 'VALIDATION_FAILED: expectedVersion is required to preview an edit of an existing file', {
                 reason: 'expected_version_required',
@@ -2214,22 +2225,12 @@ function workspaceDigest(rootDir: string): string {
               });
             }
           }
-          let syntaxCheck: Record<string, string> = { status: 'skipped', tool: '@babel/parser' };
-          if (mode !== 'delete' && mode !== 'rename') {
-            try {
-              validateSource(resolved, String(replacement));
-              syntaxCheck = { status: 'passed', tool: '@babel/parser' };
-            } catch (err: any) {
-              return rpcError(id, ERR_SYNTAX, `SYNTAX_ERROR: pre-flight parse failed: ${err.message}`);
-            }
-          }
-          const currentText = exists ? fs.readFileSync(resolved, 'utf-8') : '';
           const newVersion = 'sha256:' + crypto.createHash('sha256').update(String(replacement)).digest('hex');
           previews.push({
             path: relPath,
             mode,
             unchanged: currentText === String(replacement),
-            ...(exists ? { currentVersion: 'sha256:' + crypto.createHash('sha256').update(currentText).digest('hex') } : {}),
+            ...(exists ? { currentVersion } : {}),
             newVersion,
             syntaxCheck,
             wouldApply: true,
@@ -2370,42 +2371,63 @@ function workspaceDigest(rootDir: string): string {
           return rpcError(id, ERR_INVALID_PARAMS, 'build command is empty');
         }
         const started = Date.now();
-        const outcome = await new Promise<{ code: number | null; output: string; timedOut: boolean }>((settle) => {
+        const MAX_BUILD_OUTPUT_BYTES = 512 * 1024;
+        const outcome = await new Promise<{ code: number | null; output: string; timedOut: boolean; truncated: boolean }>((settle) => {
           let output = '';
+          let truncated = false;
           let done = false;
+          const appendChunk = (chunk: unknown) => {
+            if (truncated) return;
+            const text = String(chunk);
+            if (Buffer.byteLength(output, 'utf-8') + Buffer.byteLength(text, 'utf-8') > MAX_BUILD_OUTPUT_BYTES) {
+              truncated = true;
+              const remaining = Math.max(0, MAX_BUILD_OUTPUT_BYTES - Buffer.byteLength(output, 'utf-8'));
+              output += text.slice(0, remaining);
+            } else {
+              output += text;
+            }
+          };
           const child = spawn(argv[0], argv.slice(1), {
             cwd: rootDir,
             shell: false,
+            detached: process.platform !== 'win32',
             env: { ...process.env, CI: '1', FORCE_COLOR: '0' },
           });
+          const killTree = () => {
+            try {
+              if (process.platform !== 'win32' && child.pid) {
+                process.kill(-child.pid, 'SIGKILL');
+                return;
+              }
+            } catch {}
+            try {
+              child.kill('SIGKILL');
+            } catch {}
+          };
           const timer = setTimeout(() => {
             if (done) return;
             done = true;
-            child.kill('SIGKILL');
-            settle({ code: null, output, timedOut: true });
+            killTree();
+            settle({ code: null, output, timedOut: true, truncated });
           }, timeoutMs);
-          child.stdout?.on('data', (chunk) => {
-            output += String(chunk);
-          });
-          child.stderr?.on('data', (chunk) => {
-            output += String(chunk);
-          });
+          child.stdout?.on('data', appendChunk);
+          child.stderr?.on('data', appendChunk);
           child.on('error', (error) => {
             if (done) return;
             done = true;
             clearTimeout(timer);
-            settle({ code: 127, output: `${output}${String(error)}`, timedOut: false });
+            settle({ code: 127, output: `${output}${String(error)}`, timedOut: false, truncated });
           });
           child.on('close', (code) => {
             if (done) return;
             done = true;
             clearTimeout(timer);
-            settle({ code, output, timedOut: false });
+            settle({ code, output, timedOut: false, truncated });
           });
         });
         const diagnostics: Array<Record<string, unknown>> = [];
         if (outcome.timedOut) {
-          diagnostics.push({ severity: 'error', source: 'build', message: `build exceeded ${timeoutMs} ms`, tool: command });
+          diagnostics.push({ severity: 'error', source: 'build', reason: 'timeout', message: `build exceeded ${timeoutMs} ms`, tool: command });
         } else if (outcome.code !== 0) {
           const tail = outcome.output
             .split('\n')
@@ -2427,6 +2449,7 @@ function workspaceDigest(rootDir: string): string {
           commandSource: selected.source,
           diagnostics,
           durationMs: Date.now() - started,
+          ...(outcome.truncated ? { truncated: true } : {}),
         });
       }
 
@@ -2547,8 +2570,7 @@ function workspaceDigest(rootDir: string): string {
           } catch (err: any) {
             return rpcError(id, ERR_SYNTAX, `SYNTAX_ERROR: pre-flight parse failed: ${err.message}`);
           }
-          fs.mkdirSync(path.dirname(resolved), { recursive: true });
-          fs.writeFileSync(resolved, newSource, 'utf-8');
+          writeFileAtomic(resolved, newSource);
           return editRespond(
             await attachInlineVerify(params, {
               status: 'APPLIED',
@@ -2566,22 +2588,15 @@ function workspaceDigest(rootDir: string): string {
           if (!fs.existsSync(resolved)) {
             return rpcError(id, ERR_RESOURCE_NOT_FOUND, `File not found: ${relPath}`);
           }
-          if (!expectedVersion || typeof expectedVersion !== 'string') {
-            return rpcError(id, ERR_VALIDATION_FAILED, 'VALIDATION_FAILED: expectedVersion is required to edit an existing file', {
-              reason: 'expected_version_required',
-            });
-          }
-          const currentText = fs.readFileSync(resolved, 'utf-8');
-          const currentVersion = 'sha256:' + crypto.createHash('sha256').update(currentText).digest('hex');
-          if (expectedVersion !== currentVersion) {
-            return rpcError(id, ERR_CONFLICT, 'CONFLICT_DETECTED: version mismatch on patch');
-          }
           const hunks: any[] = Array.isArray(params?.hunks) ? params.hunks : [];
           if (hunks.length === 0) {
             return rpcError(id, ERR_VALIDATION_FAILED, 'VALIDATION_FAILED: hunks is required for mode=patch', {
               reason: 'hunks_required',
             });
           }
+          const currentBytes = fs.readFileSync(resolved);
+          const currentText = currentBytes.toString('utf-8');
+          const currentVersion = 'sha256:' + crypto.createHash('sha256').update(currentBytes).digest('hex');
           let text = currentText;
           // Wire 1.7.0: shared matcher with hunk windows and actionable -32009
           // data (`occurrences`/`nearest` + `suggestedWindow`).
@@ -2595,7 +2610,15 @@ function workspaceDigest(rootDir: string): string {
           } catch (err: any) {
             return rpcError(id, ERR_SYNTAX, `SYNTAX_ERROR: pre-flight parse failed: ${err.message}`);
           }
-          fs.writeFileSync(resolved, text, 'utf-8');
+          if (!expectedVersion || typeof expectedVersion !== 'string') {
+            return rpcError(id, ERR_VALIDATION_FAILED, 'VALIDATION_FAILED: expectedVersion is required to edit an existing file', {
+              reason: 'expected_version_required',
+            });
+          }
+          if (expectedVersion !== currentVersion) {
+            return rpcError(id, ERR_CONFLICT, 'CONFLICT_DETECTED: version mismatch on patch');
+          }
+          writeFileAtomic(resolved, text);
           return editRespond(
             await attachInlineVerify(params, {
               status: 'APPLIED',
@@ -2705,11 +2728,9 @@ function workspaceDigest(rootDir: string): string {
           if (typeof newSource !== 'string' || newSource.length === 0) {
             return rpcError(id, ERR_INVALID_PARAMS, 'replacement is required for mode=symbol');
           }
-          const current = fs.readFileSync(resolved, 'utf-8');
-          const currentVersion = 'sha256:' + crypto.createHash('sha256').update(current).digest('hex');
-          if (expectedVersion !== currentVersion) {
-            return rpcError(id, ERR_CONFLICT, 'CONFLICT_DETECTED: version mismatch on symbol edit');
-          }
+          const currentBytes = fs.readFileSync(resolved);
+          const current = currentBytes.toString('utf-8');
+          const currentVersion = 'sha256:' + crypto.createHash('sha256').update(currentBytes).digest('hex');
           const range = extractSymbol(current, symbol);
           if (!range) {
             return rpcError(id, ERR_RESOURCE_NOT_FOUND, `RESOURCE_NOT_FOUND: symbol ${JSON.stringify(symbol)} not found`);
@@ -2720,17 +2741,19 @@ function workspaceDigest(rootDir: string): string {
           } catch (err: any) {
             return rpcError(id, ERR_SYNTAX, `SYNTAX_ERROR: pre-flight parse failed: ${err.message}`);
           }
+          if (expectedVersion !== currentVersion) {
+            return rpcError(id, ERR_CONFLICT, 'CONFLICT_DETECTED: version mismatch on symbol edit');
+          }
           let backupPath: string | undefined;
           try {
-            const backupDir = path.join(rootDir, '.tokensafe', 'backups');
-            fs.mkdirSync(backupDir, { recursive: true });
+            const backupDir = getOutOfRepoBackupDir(rootDir);
             const target = path.join(backupDir, `${Date.now()}-${path.basename(resolved)}`);
-            fs.writeFileSync(target, current, 'utf-8');
-            backupPath = path.relative(rootDir, target);
+            writeFileAtomic(target, currentBytes, 0o600);
+            backupPath = target;
           } catch {
             backupPath = undefined;
           }
-          fs.writeFileSync(resolved, patched, 'utf-8');
+          writeFileAtomic(resolved, patched);
           return editRespond(
             await attachInlineVerify(params, {
               status: 'APPLIED',

@@ -107,6 +107,19 @@ export default function App() {
     expect(refused.error?.code).toBe(-32011);
     expect(refused.error?.data?.reason).toBe('duplicate_path');
     expect(fs.existsSync(path.join(tmpDir, 'src', 'New.tsx'))).toBe(false);
+
+    const refusedDotSlash: any = (await rpcCall(controller, {
+      id: 'batch-dup-norm',
+      method: 'oumv/applyEdit',
+      params: {
+        edits: [
+          { path: 'src/New.tsx', mode: 'create', replacement: 'export const a = 1;\n' },
+          { path: './src/New.tsx', mode: 'create', replacement: 'export const b = 2;\n' },
+        ],
+      },
+    })).body;
+    expect(refusedDotSlash.error?.code).toBe(-32011);
+    expect(refusedDotSlash.error?.data?.reason).toBe('duplicate_path');
   });
 
   it('auto-detects React mode and skips SolidJS JSX transformation', () => {

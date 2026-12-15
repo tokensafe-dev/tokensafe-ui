@@ -1,8 +1,17 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import * as parser from '@babel/parser';
 import { checkSecretLeak } from './security.js';
+
+function getOutOfRepoMcpBackupDir(targetFilePath: string): string {
+  const home = process.env.TOKENSAFE_HOME
+    ? path.resolve(process.env.TOKENSAFE_HOME)
+    : path.join(os.homedir(), '.tokensafe');
+  const dirHash = crypto.createHash('sha256').update(path.dirname(path.resolve(targetFilePath))).digest('hex').slice(0, 16);
+  return path.join(home, 'backups', `mcp-${dirHash}`);
+}
 
 export interface MutationOptions {
   expectedVersion?: string;
@@ -65,9 +74,9 @@ export function atomicApplySourceEdit(
     throw new Error(`File not found: ${targetFilePath}`);
   }
 
-  const currentContent = fs.readFileSync(targetFilePath, 'utf-8');
+  const currentBytes = fs.readFileSync(targetFilePath);
   const currentVersion =
-    'sha256:' + crypto.createHash('sha256').update(currentContent).digest('hex');
+    'sha256:' + crypto.createHash('sha256').update(currentBytes).digest('hex');
 
   // Concurrency check
   if (options.expectedVersion && currentVersion !== options.expectedVersion) {
@@ -89,15 +98,20 @@ export function atomicApplySourceEdit(
   const dir = path.dirname(targetFilePath);
   const base = path.basename(targetFilePath);
   const tmpPath = path.join(dir, `.${base}.tmp.${Date.now()}.${process.pid}`);
-  // Rollback points belong under .tokensafe (already git-denied), never next to
-  // the source where a later edit or a glob could pick them up.
-  const backupDir = path.join(dir, '.tokensafe', 'backups');
+  const backupDir = getOutOfRepoMcpBackupDir(targetFilePath);
   fs.mkdirSync(backupDir, { recursive: true });
   const backupPath = path.join(backupDir, `${base}.${Date.now()}.bak`);
 
   try {
-    // 1. Write to temporary file in the same directory (ensures same filesystem mount)
-    fs.writeFileSync(tmpPath, newSource, 'utf-8');
+    // 1. Write to temporary file in the same directory (ensures same filesystem mount) and fsync
+    const fd = fs.openSync(tmpPath, 'wx', 0o644);
+    try {
+      const buf = Buffer.from(newSource, 'utf-8');
+      fs.writeSync(fd, buf, 0, buf.length, 0);
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
 
     // 2. Post-write integrity verification
     const writtenContent = fs.readFileSync(tmpPath, 'utf-8');
@@ -137,10 +151,12 @@ export function atomicApplySourceEdit(
         fs.unlinkSync(tmpPath);
       } catch {}
     }
-    // Rollback: restore original file from backup if target was modified/removed
+    // Rollback: restore original file atomically from backup if target was modified/removed
     if (fs.existsSync(backupPath)) {
       try {
-        fs.copyFileSync(backupPath, targetFilePath);
+        const rbTmp = path.join(dir, `.${base}.rb.${Date.now()}.${process.pid}`);
+        fs.copyFileSync(backupPath, rbTmp);
+        fs.renameSync(rbTmp, targetFilePath);
         fs.unlinkSync(backupPath);
       } catch {}
     }

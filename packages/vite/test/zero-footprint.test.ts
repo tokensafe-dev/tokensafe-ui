@@ -89,6 +89,63 @@ describe('@tokensafe-ui/vite Zero-Footprint Vite+React Mode', () => {
     expect(fs.existsSync(path.join(tmpRepo, '.tokensafe', 'runtime.json'))).toBe(true);
   });
 
+  it('does not treat tracked .tokensafe directory as gitignored', () => {
+    fs.mkdirSync(path.join(tmpRepo, '.tokensafe'), { recursive: true });
+    fs.writeFileSync(path.join(tmpRepo, '.tokensafe', 'oumv.json'), '{}', 'utf-8');
+    expect(isTokensafeIgnoredInRepo(tmpRepo)).toBe(false);
+
+    writeWorkspaceRuntimeDescriptor(tmpRepo, 'frontend', {
+      name: 'react',
+      url: 'http://localhost:5173/__oumv/rpc',
+      sessionToken: 'secret-tok',
+    });
+    expect(fs.existsSync(path.join(tmpRepo, '.tokensafe', 'runtime.json'))).toBe(false);
+  });
+
+  it('preserves sibling backend profile and promotes backend pid on frontend clear', () => {
+    const globalPath = getGlobalRuntimeDescriptorPath(tmpRepo);
+    fs.mkdirSync(path.dirname(globalPath), { recursive: true });
+    fs.writeFileSync(
+      globalPath,
+      JSON.stringify({
+        workspaceRoot: fs.realpathSync(tmpRepo),
+        pid: 999999,
+        updatedAt: Date.now(),
+        frontend: { type: 'frontend', name: 'react', version: '19.0.0', url: 'http://localhost:5173/__oumv/rpc', pid: process.pid },
+        backend: { type: 'backend', name: 'go', version: '1.0.0', url: 'http://localhost:8080/__oumv/rpc', pid: 999999 },
+      }),
+      'utf-8'
+    );
+
+    clearWorkspaceRuntimeDescriptor(tmpRepo, 'frontend');
+    expect(fs.existsSync(globalPath)).toBe(true);
+    const updated = JSON.parse(fs.readFileSync(globalPath, 'utf-8'));
+    expect(updated.frontend).toBeUndefined();
+    expect(updated.backend.pid).toBe(999999);
+    expect(updated.pid).toBe(999999);
+  });
+
+  it('fails closed in production env unless explicitly opted in', () => {
+    const prevNodeEnv = process.env.NODE_ENV;
+    process.env.NODE_ENV = 'production';
+    try {
+      const plugin = tokensafeUi();
+      (plugin as any).configResolved({ command: 'serve', root: tmpRepo });
+      let middlewareCount = 0;
+      const fakeServer: any = {
+        config: { root: tmpRepo, server: { port: 5173 } },
+        ws: { on: () => {}, send: () => {} },
+        middlewares: { use: () => middlewareCount++ },
+        httpServer: null,
+      };
+      (plugin.configureServer as Function)(fakeServer);
+      expect(middlewareCount).toBe(0);
+    } finally {
+      if (prevNodeEnv === undefined) delete process.env.NODE_ENV;
+      else process.env.NODE_ENV = prevNodeEnv;
+    }
+  });
+
   it('loads sidecar L2 contracts from TOKENSAFE_HOME without editing src/main.tsx', async () => {
     const contractsPath = getGlobalContractsPath(tmpRepo);
     fs.mkdirSync(path.dirname(contractsPath), { recursive: true });

@@ -128,7 +128,9 @@ export function createOumvRequestGuard(options: OumvRequestGuardOptions = {}): O
       .filter((origin): origin is string => Boolean(origin))
   );
   const allowedHosts = [...(options.allowedHosts ?? []), ...splitList(env.OUMV_ALLOWED_HOSTS)];
-  const requireAuth = options.requireAuth === true;
+  // Note: Host check stays enforced even when requireAuth is true so DNS-rebinding
+  // Host headers never pass without explicit allowedHosts opt-in.
+  void options.requireAuth;
 
   const check: OumvRequestGuard['check'] = (req) => {
     const headers = req.headers;
