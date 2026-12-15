@@ -2,9 +2,9 @@
   "adapterName": "frontend/angular",
   "framework": "angular",
   "specVersion": "1.11.0",
-  "fixtureVersion": 31,
-  "total": 86,
-  "passed": 86,
+  "fixtureVersion": 33,
+  "total": 87,
+  "passed": 87,
   "failed": 0,
   "skipped": 0,
   "attainedLevel": 3,
@@ -22,9 +22,11 @@
     "absenceCases": "n/a",
     "discoveryCases": "ran",
     "wireCases": "ran",
+    "leaseCases": "n/a",
     "policyCases": "n/a",
     "browserCases": "ran",
-    "sessionCases": "ran"
+    "sessionCases": "ran",
+    "crashCases": "n/a"
   },
   "notRun": [],
   "cases": [
@@ -309,6 +311,11 @@
       "status": "passed"
     },
     {
+      "id": "build-declares-command-provenance",
+      "level": 3,
+      "status": "passed"
+    },
+    {
       "id": "apply-edit-inline-verify",
       "level": 2,
       "status": "passed"
@@ -459,13 +466,13 @@
       "status": "passed"
     }
   ],
-  "generatedAt": "2026-12-03T17:39:25.897Z",
+  "generatedAt": "2026-12-15T14:56:02.456Z",
   "environment": {
     "transport": "http",
     "profile": "frontend",
     "browser": "chrome (headless)",
     "discovery": "registry",
-    "node": "v24.15.0",
+    "node": "v22.23.5",
     "devServer": "ng serve via tokensafe-ui:dev-server",
     "note": "real browser tab connected to the ng serve builder: the bridge is injected by the index.html transformer, commands arrive over SSE and L4 traces come from the bridge"
   }

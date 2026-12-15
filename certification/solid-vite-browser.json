@@ -2,15 +2,15 @@
   "adapterName": "frontend/solid",
   "framework": "solid",
   "specVersion": "1.11.0",
-  "fixtureVersion": 31,
-  "total": 86,
-  "passed": 86,
-  "failed": 0,
+  "fixtureVersion": 33,
+  "total": 87,
+  "passed": 85,
+  "failed": 2,
   "skipped": 0,
-  "attainedLevel": 3,
+  "attainedLevel": 0,
   "levels": {
-    "1": "passed",
-    "2": "passed",
+    "1": "failed",
+    "2": "failed",
     "3": "passed"
   },
   "familyCoverage": {
@@ -22,9 +22,11 @@
     "absenceCases": "n/a",
     "discoveryCases": "ran",
     "wireCases": "ran",
+    "leaseCases": "n/a",
     "policyCases": "n/a",
     "browserCases": "ran",
-    "sessionCases": "ran"
+    "sessionCases": "ran",
+    "crashCases": "n/a"
   },
   "notRun": [],
   "cases": [
@@ -121,12 +123,14 @@
     {
       "id": "missing-resource-rejected",
       "level": 1,
-      "status": "passed"
+      "status": "failed",
+      "error": "expected error code -32009, got result"
     },
     {
       "id": "idempotency-key-replays",
       "level": 2,
-      "status": "passed"
+      "status": "failed",
+      "error": "idempotency first call failed: -32001 CONFLICT_DETECTED: file already exists; use mode=replace with its version"
     },
     {
       "id": "apply-edit-returns-real-occ-version",
@@ -309,6 +313,11 @@
       "status": "passed"
     },
     {
+      "id": "build-declares-command-provenance",
+      "level": 3,
+      "status": "passed"
+    },
+    {
       "id": "apply-edit-inline-verify",
       "level": 2,
       "status": "passed"
@@ -459,7 +468,7 @@
       "status": "passed"
     }
   ],
-  "generatedAt": "2026-12-03T17:36:00.985Z",
+  "generatedAt": "2026-12-15T14:51:09.535Z",
   "environment": {
     "transport": "http",
     "profile": "frontend",
