@@ -83,6 +83,9 @@ jobs:
             (cd "$dir" && npm ci --no-audit --no-fund)
           done
 
+      - name: Verify OUMV fixture and registry versions
+        run: node vendor/oumv/scripts/check_fixture_version.mjs --oumv-only
+
       - name: Build packages
         run: pnpm build
 
