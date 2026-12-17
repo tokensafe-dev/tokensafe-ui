@@ -25,8 +25,15 @@ export interface PatchOccurrence {
   text: string;
 }
 
+export interface PatchRelocation {
+  hunk: number;
+  declaredStart?: number;
+  declaredEnd?: number;
+  actualLine: number;
+}
+
 export type PatchHunksOutcome =
-  | { ok: true; text: string }
+  | { ok: true; text: string; relocated?: PatchRelocation[] }
   | { ok: false; code: number; message: string; data: Record<string, unknown> };
 
 export const ERR_RESOURCE_NOT_FOUND = -32009;
@@ -195,6 +202,7 @@ export function nearestLineMatches(
  */
 export function applyPatchHunks(text: string, hunks: PatchHunkInput[]): PatchHunksOutcome {
   let current = text;
+  const relocated: PatchRelocation[] = [];
   for (let index = 0; index < hunks.length; index += 1) {
     const hunk = hunks[index] ?? ({} as PatchHunkInput);
     const target = String(hunk.target ?? '');
@@ -220,6 +228,25 @@ export function applyPatchHunks(text: string, hunks: PatchHunkInput[]): PatchHun
     const count = region.split(target).length - 1;
 
     if (count === 0) {
+      // A target absent from the declared window but present EXACTLY ONCE in
+      // the file is applied at that occurrence and the move is reported in
+      // `relocated`: a mis-measured window used to burn a -32009 round trip
+      // (order-stock-validator: three -32009 in a row). Multiple occurrences
+      // stay ambiguous and keep the actionable -32009 below.
+      const outsideAll = occurrenceDetails(current, target, 0);
+      if (outsideAll.length === 1) {
+        const at = current.indexOf(target);
+        current = current.slice(0, at) + replacement + current.slice(at + target.length);
+        const declaredStart = Number(hunk.startLine);
+        const declaredEnd = Number(hunk.endLine);
+        relocated.push({
+          hunk: index,
+          ...(Number.isFinite(declaredStart) && declaredStart > 0 ? { declaredStart } : {}),
+          ...(Number.isFinite(declaredEnd) && declaredEnd > 0 ? { declaredEnd } : {}),
+          actualLine: outsideAll[0].line,
+        });
+        continue;
+      }
       const data: Record<string, unknown> = { reason: 'target_not_found', hunk: index };
       // Wire 1.7.0: a miss is actionable. If the target exists in the file but
       // outside the requested window, say where it is; otherwise name the nearest
@@ -276,5 +303,5 @@ export function applyPatchHunks(text: string, hunks: PatchHunkInput[]): PatchHun
         })();
     current = current.slice(0, window.start) + patchedRegion + current.slice(window.end);
   }
-  return { ok: true, text: current };
+  return relocated.length > 0 ? { ok: true, text: current, relocated } : { ok: true, text: current };
 }

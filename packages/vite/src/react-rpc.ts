@@ -2639,6 +2639,7 @@ function workspaceDigest(rootDir: string): string {
               newVersion: 'sha256:' + crypto.createHash('sha256').update(text).digest('hex'),
               syntaxCheck: { status: 'passed', tool: '@babel/parser' },
               hunksApplied: hunks.length,
+              ...(patchedHunks.relocated ? { relocated: patchedHunks.relocated } : {}),
             })
           );
         }

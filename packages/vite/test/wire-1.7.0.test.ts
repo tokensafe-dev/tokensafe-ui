@@ -275,9 +275,9 @@ describe('@tokensafe-ui/vite - OUMV wire 1.7.0', () => {
     expect(fs.readFileSync(file, 'utf-8')).toBe(SOURCE);
   });
 
-  it('returns -32009 with occurrences when the target exists outside the requested window', async () => {
+  it('relocates a unique target outside the window and reports the move', async () => {
     const controller = createReactOumvController({ rootDir: tmpDir });
-    const missed = await rpcCall(controller, {
+    const applied = await rpcCall(controller, {
       id: 1,
       method: 'oumv/applyEdit',
       params: {
@@ -294,11 +294,43 @@ describe('@tokensafe-ui/vite - OUMV wire 1.7.0', () => {
         ],
       },
     });
+    expect(applied.body.error).toBeUndefined();
+    expect(applied.body.result.status).toBe('APPLIED');
+    expect(applied.body.result.relocated).toEqual([
+      { hunk: 0, declaredStart: 1, declaredEnd: 2, actualLine: 6 },
+    ]);
+    expect(fs.readFileSync(file, 'utf-8')).toContain('export const gamma = 33;');
+  });
+
+  it('keeps -32009 with occurrences when the target outside the window is not unique', async () => {
+    fs.writeFileSync(file, `${SOURCE}\nexport const gamma = 3;`, 'utf-8');
+    const doubled = `${SOURCE}\nexport const gamma = 3;`;
+    const controller = createReactOumvController({ rootDir: tmpDir });
+    const missed = await rpcCall(controller, {
+      id: 1,
+      method: 'oumv/applyEdit',
+      params: {
+        path: 'src/data.ts',
+        mode: 'patch',
+        expectedVersion: sha(doubled),
+        hunks: [
+          {
+            target: 'export const gamma = 3;',
+            replacement: 'export const gamma = 33;',
+            startLine: 1,
+            endLine: 2,
+          },
+        ],
+      },
+    });
     const error = missed.body.error;
     expect(error.code).toBe(-32009);
-    expect(error.data.occurrences).toEqual([{ line: 6, text: 'export const gamma = 3;' }]);
-    expect(error.data.suggestedWindow).toEqual({ startLine: 3, endLine: 6 });
-    expect(fs.readFileSync(file, 'utf-8')).toBe(SOURCE);
+    expect(error.data.occurrences).toEqual([
+      { line: 6, text: 'export const gamma = 3;' },
+      { line: 7, text: 'export const gamma = 3;' },
+    ]);
+    expect(error.data.suggestedWindow).toEqual({ startLine: 3, endLine: 7 });
+    expect(fs.readFileSync(file, 'utf-8')).toBe(doubled);
   });
 
   it('scopes a hunk to startLine/endLine and clamps an oversized endLine', async () => {
