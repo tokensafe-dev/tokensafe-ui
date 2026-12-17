@@ -48,11 +48,38 @@ export const REACT_COLLECTOR = `
     return undefined;
   };
 
+  var topOfFiber = function (fiber) {
+    var cur = fiber;
+    var steps = 0;
+    while (cur && cur.return && steps < 200) { cur = cur.return; steps++; }
+    return cur;
+  };
+
+  // The container key sits on React's own mount element. A wrapper between
+  // getRoot() (#root/#app/body) and that element (Vike pages, a shell div) hides
+  // it from the first child, so the mounted list came back empty on a fully
+  // rendered page (2026-12-16: elements=1102, mountedCount=0).
+  var findRootFiberInDom = function (root) {
+    if (!root) return null;
+    var direct = findFiberOnNode(root);
+    if (direct) return topOfFiber(direct);
+    if (root.firstElementChild) {
+      var first = findFiberOnNode(root.firstElementChild);
+      if (first) return topOfFiber(first);
+    }
+    var nodes = root.querySelectorAll ? root.querySelectorAll('*') : [];
+    var limit = Math.min(nodes.length, 4000);
+    for (var i = 0; i < limit; i++) {
+      var f = findFiberOnNode(nodes[i]);
+      if (f) return topOfFiber(f);
+    }
+    return null;
+  };
+
   var collectMountedComponents = function () {
     var root = getRoot();
     if (!root) return [];
-    var rootFiber = findFiberOnNode(root);
-    if (!rootFiber && root.firstElementChild) rootFiber = findFiberOnNode(root.firstElementChild);
+    var rootFiber = findRootFiberInDom(root);
     if (!rootFiber) return [];
 
     var byName = new Map();

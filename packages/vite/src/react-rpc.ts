@@ -1361,6 +1361,19 @@ function workspaceDigest(rootDir: string): string {
                 errors: snap.errorsCount,
                 traces: traces.length,
                 staticComponentsCount: staticRes.components.length,
+                // An empty mounted list on a page with elements is a collector
+                // miss, not an empty app: say so instead of implying L0 saw no
+                // components (2026-12-16: elements=1102, mountedCount=0).
+                ...(snap.mountedComponents.length === 0 && snap.elementCount > 0
+                  ? {
+                      note:
+                        'browser bridge is connected and the page rendered ' +
+                        snap.elementCount +
+                        ' elements, but no React fiber was found under the mount node; ' +
+                        'mounted is empty because the collector could not reach the root, ' +
+                        'not because nothing is mounted (production build disables React dev hooks?)',
+                    }
+                  : {}),
                 evidence: {
                   provenance: 'runtime' as const,
                   sourceAdapter: profile.sourceAdapter,
