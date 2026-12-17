@@ -626,4 +626,62 @@ export default function App() {
     expect(fs.readFileSync(file, 'utf-8')).toBe(original);
   });
 
+
+  it('L0 explains an empty mounted list on a rendered page', async () => {
+    // 2026-12-16: the bridge was connected, elements=1102, mountedCount=0;
+    // L0 reported that as fact with no hint that the collector missed the root.
+    const handlers: Record<string, Function> = {};
+    const fakeServer: any = {
+      ws: {
+        on: (ev: string, fn: Function) => {
+          handlers[ev] = fn;
+        },
+        send: (ev: string, payload: any) => {
+          if (ev === 'oumv:react-observe') {
+            handlers['oumv:react-observe-res']?.({
+              requestId: payload.requestId,
+              snapshot: {
+                framework: 'react',
+                tabId: 'tab-7',
+                route: '/',
+                title: 'Home',
+                elementCount: 1102,
+                mountedComponents: [],
+                interactiveSurface: [],
+                registeredStores: {},
+                registeredComponents: {},
+                contracts: [],
+                errorsCount: 0,
+                errors: [],
+                tracesCount: 0,
+                timestamp: Date.now(),
+              },
+            });
+          }
+        },
+      },
+    };
+    const controller = createReactOumvController({ rootDir: tmpDir, server: fakeServer });
+    handlers['oumv:react-snapshot']?.({
+      framework: 'react',
+      tabId: 'tab-7',
+      route: '/',
+      title: 'Home',
+      elementCount: 1102,
+      mountedComponents: [],
+      interactiveSurface: [],
+      registeredStores: {},
+      registeredComponents: {},
+      contracts: [],
+      errorsCount: 0,
+      errors: [],
+      tracesCount: 0,
+      timestamp: Date.now(),
+    });
+    const l0 = await rpcCall(controller, { id: 'l0', method: 'oumv/observe', params: { level: 'L0', format: 'json' } });
+    expect(l0.body.result.data.mountedCount).toBe(0);
+    expect(l0.body.result.data.elements).toBe(1102);
+    expect(String(l0.body.result.data.note)).toContain('no React fiber');
+  });
+
 });
