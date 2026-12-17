@@ -257,11 +257,92 @@ ${transport}
   };
 
   var pushError = function (errInfo) {
+    if (errInfo && errInfo.timestamp === undefined) errInfo.timestamp = Date.now();
     errors.push(errInfo);
     if (errors.length > MAX_ERRORS) errors.shift();
     var merged = { type: 'error', timestamp: Date.now(), route: window.location.pathname || '/' };
     for (var k in errInfo) { if (errInfo[k] !== undefined) merged[k] = errInfo[k]; }
     pushTrace(merged);
+  };
+
+  var layoutShiftRing = [];
+  if (typeof PerformanceObserver !== 'undefined') {
+    try {
+      var layoutObserver = new PerformanceObserver(function (list) {
+        var entries = list.getEntries ? list.getEntries() : [];
+        for (var li = 0; li < entries.length; li++) {
+          var entry = entries[li];
+          if (!entry || entry.hadRecentInput) continue;
+          layoutShiftRing.push({ value: Number(entry.value) || 0, startTime: Number(entry.startTime) || 0 });
+          if (layoutShiftRing.length > 32) layoutShiftRing.shift();
+        }
+      });
+      layoutObserver.observe({ type: 'layout-shift', buffered: true });
+    } catch (e) {}
+  }
+
+  var collectAriaSummary = function () {
+    var root = getRoot() || document;
+    var landmarks = 0, liveRegions = 0, invalidFields = 0, unlabeledInteractive = 0;
+    try {
+      landmarks = root.querySelectorAll('header, nav, main, footer, aside, [role="banner"], [role="main"], [role="navigation"], [role="contentinfo"], [role="complementary"], [role="search"]').length;
+      liveRegions = root.querySelectorAll('[aria-live], [role="status"], [role="alert"], [role="log"]').length;
+      invalidFields = root.querySelectorAll('[aria-invalid="true"]').length;
+      var controls = root.querySelectorAll('button, input, select, textarea, a[href], [role="button"], [role="tab"], [role="link"], [role="checkbox"], [role="switch"]');
+      for (var ai = 0; ai < controls.length && ai < 400; ai++) {
+        var cel = controls[ai];
+        if (!isVisibleElement(cel)) continue;
+        var labelled = Boolean(cel.getAttribute('aria-label') || cel.getAttribute('aria-labelledby') || cel.getAttribute('title') || cel.getAttribute('placeholder'));
+        if (!labelled && cel.id) {
+          try { if (document.querySelector('label[for="' + CSS.escape(cel.id) + '"]')) labelled = true; } catch (e) {}
+        }
+        if (!labelled) {
+          var tag = (cel.tagName || '').toLowerCase();
+          if (!(tag === 'button' || tag === 'a' || String(cel.textContent || '').trim())) unlabeledInteractive++;
+        }
+      }
+    } catch (e) {}
+    return { landmarks: landmarks, liveRegions: liveRegions, invalidFields: invalidFields, unlabeledInteractive: unlabeledInteractive };
+  };
+
+  var collectVerifyTelemetry = function (tStartWall, tEndWall, t0, tEndPerf) {
+    var recentErrors = [];
+    for (var ei = 0; ei < errors.length; ei++) {
+      var err = errors[ei];
+      var ets = Number(err && err.timestamp) || 0;
+      if (ets < tStartWall || ets > tEndWall) continue;
+      recentErrors.push({ message: String((err && err.message) || '').slice(0, 200), timestamp: ets });
+    }
+    var networkErrors = [];
+    for (var ti = 0; ti < traces.length; ti++) {
+      var tr = traces[ti];
+      if (!tr || tr.type !== 'fetch') continue;
+      var ts = Number(tr.timestamp) || 0;
+      if (ts < tStartWall || ts > tEndWall) continue;
+      if (tr.ok && !(tr.status === 0 || tr.status >= 400)) continue;
+      networkErrors.push({ url: String(tr.url || '').slice(0, 300), method: String(tr.method || 'GET'), status: Number(tr.status) || 0 });
+    }
+    var shiftCount = 0, shiftTotal = 0, shiftMax = 0;
+    for (var si = 0; si < layoutShiftRing.length; si++) {
+      var sh = layoutShiftRing[si];
+      if (sh.startTime < t0 || sh.startTime > tEndPerf) continue;
+      shiftCount++;
+      shiftTotal += sh.value;
+      if (sh.value > shiftMax) shiftMax = sh.value;
+    }
+    var telemetry = {
+      errors: recentErrors.slice(0, 10),
+      networkErrors: networkErrors.slice(0, 20),
+      layoutShift: { count: shiftCount, totalValue: Number(shiftTotal.toFixed(4)), maxValue: Number(shiftMax.toFixed(4)) },
+      aria: collectAriaSummary(),
+    };
+    try {
+      while (telemetry.errors.length + telemetry.networkErrors.length > 0 && JSON.stringify(telemetry).length > 4096) {
+        if (telemetry.networkErrors.length > telemetry.errors.length) telemetry.networkErrors.pop();
+        else telemetry.errors.pop();
+      }
+    } catch (e) {}
+    return telemetry;
   };
 
   var safeSerialize = function (val, depth) {
@@ -570,6 +651,7 @@ ${options.extraFunctions || ''}
     var action = (req && req.action) || 'click';
     var payload = req && req.payload;
     var t0 = performance.now();
+    var tStartWall = Date.now();
     var fail = function (errorCode, error) {
       emit('verify-res', { requestId: requestId, status: 'failed', errorCode: errorCode, error: error });
     };
@@ -600,6 +682,7 @@ ${options.extraFunctions || ''}
           surfaceDiff: [],
           durationMs: Number((performance.now() - t0).toFixed(2)),
           latency: { actionMs: actionMs, totalMs: Number((performance.now() - t0).toFixed(2)) },
+          browserTelemetry: collectVerifyTelemetry(tStartWall, Date.now(), t0, performance.now()),
         });
         return;
       }
@@ -669,6 +752,7 @@ ${options.extraFunctions || ''}
         surfaceDiff: surfaceDiff.slice(0, 30),
         durationMs: Number((performance.now() - t0).toFixed(2)),
         latency: { actionMs: actionMsDom, totalMs: Number((performance.now() - t0).toFixed(2)) },
+        browserTelemetry: collectVerifyTelemetry(tStartWall, Date.now(), t0, performance.now()),
       });
     } catch (err) {
       fail(undefined, err && err.message ? err.message : String(err));

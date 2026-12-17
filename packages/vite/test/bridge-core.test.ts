@@ -11,6 +11,8 @@ const SHARED_MARKERS = [
   'registerContract',
   'pushTrace',
   'requestAnimationFrame',
+  'collectVerifyTelemetry',
+  'browserTelemetry',
 ];
 
 describe('shared bridge core', () => {

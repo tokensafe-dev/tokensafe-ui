@@ -757,6 +757,30 @@ export function createReactOumvController(options: ReactRpcOptions) {
     | { ok: true; result: Record<string, unknown> }
     | { ok: false; error: { code: number; message: string; data?: Record<string, unknown> } };
 
+  const pickBrowserTelemetry = (raw: any): Record<string, unknown> | undefined => {
+    if (!raw || typeof raw !== 'object') return undefined;
+    const asNum = (v: any) => (Number.isFinite(Number(v)) ? Number(v) : 0);
+    const errors = Array.isArray(raw.errors)
+      ? raw.errors.slice(0, 10).map((e: any) => ({ message: String(e?.message || '').slice(0, 200), timestamp: asNum(e?.timestamp) }))
+      : [];
+    const networkErrors = Array.isArray(raw.networkErrors)
+      ? raw.networkErrors.slice(0, 20).map((e: any) => ({ url: String(e?.url || '').slice(0, 300), method: String(e?.method || 'GET'), status: asNum(e?.status) }))
+      : [];
+    const ls = raw.layoutShift && typeof raw.layoutShift === 'object' ? raw.layoutShift : {};
+    const aria = raw.aria && typeof raw.aria === 'object' ? raw.aria : {};
+    const out: Record<string, unknown> = {
+      errors,
+      networkErrors,
+      layoutShift: { count: asNum(ls.count), totalValue: asNum(ls.totalValue), maxValue: asNum(ls.maxValue) },
+      aria: { landmarks: asNum(aria.landmarks), liveRegions: asNum(aria.liveRegions), invalidFields: asNum(aria.invalidFields), unlabeledInteractive: asNum(aria.unlabeledInteractive) },
+    };
+    while ((errors.length > 0 || networkErrors.length > 0) && JSON.stringify(out).length > 4096) {
+      if (networkErrors.length > errors.length) networkErrors.pop();
+      else errors.pop();
+    }
+    return out;
+  };
+
   /**
    * Wire 1.7.0: the oumv/verify implementation, shared by the `oumv/verify`
    * method and `applyEdit.verify`. A failure is an error value, never a thrown
@@ -773,6 +797,7 @@ export function createReactOumvController(options: ReactRpcOptions) {
     if (steps.length > 0) {
       const results: Array<{ target: string; action: string; statusCode: number; status: string; responseBody: unknown }> = [];
       let total = 0;
+      let lastTelemetry: Record<string, unknown> | undefined;
       for (const step of steps) {
         const stepTarget = String(step?.target || '').trim();
         if (!stepTarget) {
@@ -785,6 +810,8 @@ export function createReactOumvController(options: ReactRpcOptions) {
         }
         const stepMs = Number(stepRes.durationMs ?? 0);
         total += stepMs;
+        const stepTelemetry = pickBrowserTelemetry(stepRes.browserTelemetry);
+        if (stepTelemetry) lastTelemetry = stepTelemetry;
         results.push({
           target: stepRes.target || stepTarget,
           action: stepAction,
@@ -817,6 +844,7 @@ export function createReactOumvController(options: ReactRpcOptions) {
             notExecuted: ['native OS events', 'real network'],
             notSupported: ['multi-tab coordination'],
           },
+          ...(lastTelemetry ? { browserTelemetry: lastTelemetry } : {}),
         },
       };
     }
@@ -834,6 +862,7 @@ export function createReactOumvController(options: ReactRpcOptions) {
     const totalMs = Number(verifyRes.durationMs ?? 0);
     const actionMs = Number(verifyRes.latency?.actionMs ?? 0);
     const domMs = Number(Math.max(0, totalMs - actionMs).toFixed(2));
+    const browserTelemetry = pickBrowserTelemetry(verifyRes.browserTelemetry);
     return {
       ok: true,
       result: {
@@ -858,6 +887,7 @@ export function createReactOumvController(options: ReactRpcOptions) {
           notSupported: ['multi-tab coordination'],
         },
         latency: verifyRes.latency,
+        ...(browserTelemetry ? { browserTelemetry } : {}),
         evidence: {
           provenance: 'runtime',
           sourceAdapter: profile.sourceAdapter,
