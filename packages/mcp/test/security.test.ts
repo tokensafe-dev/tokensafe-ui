@@ -15,22 +15,22 @@ describe('MCP Security Guard', () => {
   it('blocks path traversal attacks (escapes workspace)', () => {
     expect(() => {
       validateWorkspacePath('../../etc/shadow', root);
-    }).toThrow('Security Violation: Path traversal blocked');
+    }).toThrow('SECURITY_VIOLATION: path traversal blocked');
   });
 
   it('blocks sibling directory traversal with prefix match (/project-evil vs /project)', () => {
     expect(() => {
       validateWorkspacePath('/Users/test/project-evil/file.ts', root);
-    }).toThrow('Security Violation: Path traversal blocked');
+    }).toThrow('SECURITY_VIOLATION: path traversal blocked');
 
     expect(() => {
       validateWorkspacePath('../project-sibling/file.ts', root);
-    }).toThrow('Security Violation: Path traversal blocked');
+    }).toThrow('SECURITY_VIOLATION: path traversal blocked');
   });
 
   it('refuses credential files even inside the workspace (§12)', () => {
     for (const name of ['.env', '.env.local', '.git/config', 'id_rsa', 'id_ed25519', '.npmrc', '.pypirc', 'credentials.json', 'secrets.yaml']) {
-      expect(() => validateWorkspacePath(name, root), name).toThrow('access to a credential file is blocked');
+      expect(() => validateWorkspacePath(name, root), name).toThrow(/access to (?:a credential file|VCS internals) is blocked/);
     }
   });
 
@@ -65,7 +65,7 @@ describe('MCP Security Guard', () => {
     fs.symlinkSync(outside, path.join(ws, 'escape-link'), 'dir');
     try {
       expect(() => validateWorkspacePath('escape-link/new-subdir/evil.ts', ws)).toThrow(
-        'Security Violation: Path traversal blocked',
+        'SECURITY_VIOLATION: path traversal blocked',
       );
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
