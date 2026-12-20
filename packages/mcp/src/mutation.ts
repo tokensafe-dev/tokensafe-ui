@@ -1,14 +1,18 @@
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import * as parser from '@babel/parser';
 import { checkSecretLeak } from './security.js';
+import {
+  computeContentVersion,
+  ensureBackupDir,
+  getTokensafeHomeDir,
+  withFileLockSync,
+  writeFileAtomic,
+} from './oumv-contract.js';
 
 function getOutOfRepoMcpBackupDir(targetFilePath: string): string {
-  const home = process.env.TOKENSAFE_HOME
-    ? path.resolve(process.env.TOKENSAFE_HOME)
-    : path.join(os.homedir(), '.tokensafe');
+  const home = getTokensafeHomeDir();
   const dirHash = crypto.createHash('sha256').update(path.dirname(path.resolve(targetFilePath))).digest('hex').slice(0, 16);
   return path.join(home, 'backups', `mcp-${dirHash}`);
 }
@@ -70,96 +74,76 @@ export function atomicApplySourceEdit(
   newSource: string,
   options: MutationOptions = {}
 ): MutationResult {
-  if (!fs.existsSync(targetFilePath)) {
-    throw new Error(`File not found: ${targetFilePath}`);
-  }
-
-  const currentBytes = fs.readFileSync(targetFilePath);
-  const currentVersion =
-    'sha256:' + crypto.createHash('sha256').update(currentBytes).digest('hex');
-
-  // Concurrency check
-  if (options.expectedVersion && currentVersion !== options.expectedVersion) {
-    throw new Error(
-      `CONFLICT_DETECTED: File was modified concurrently. Expected version '${options.expectedVersion}', but disk version is '${currentVersion}'. Re-inspect before retrying.`
-    );
-  }
-
-  // Pre-flight syntax, types & secrets validation BEFORE touching disk
-  if (options.validateTypeScript !== false) {
-    validateSourceSyntaxAndTypes(newSource, path.basename(targetFilePath));
-  } else {
-    const leak = checkSecretLeak(newSource);
-    if (leak.hasLeak) {
-      throw new Error(`SECURITY_VIOLATION: ${leak.reason}`);
-    }
-  }
-
-  const dir = path.dirname(targetFilePath);
-  const base = path.basename(targetFilePath);
-  const tmpPath = path.join(dir, `.${base}.tmp.${Date.now()}.${process.pid}`);
-  const backupDir = getOutOfRepoMcpBackupDir(targetFilePath);
-  fs.mkdirSync(backupDir, { recursive: true });
-  const backupPath = path.join(backupDir, `${base}.${Date.now()}.bak`);
-
-  try {
-    // 1. Write to temporary file in the same directory (ensures same filesystem mount) and fsync
-    const fd = fs.openSync(tmpPath, 'wx', 0o644);
-    try {
-      const buf = Buffer.from(newSource, 'utf-8');
-      fs.writeSync(fd, buf, 0, buf.length, 0);
-      fs.fsyncSync(fd);
-    } finally {
-      fs.closeSync(fd);
+  return withFileLockSync(targetFilePath, () => {
+    if (!fs.existsSync(targetFilePath)) {
+      throw new Error(`File not found: ${targetFilePath}`);
     }
 
-    // 2. Post-write integrity verification
-    const writtenContent = fs.readFileSync(tmpPath, 'utf-8');
-    if (writtenContent !== newSource) {
+    const stat = fs.statSync(targetFilePath);
+    if (!stat.isFile()) {
+      throw new Error(`Target is not a regular file: ${targetFilePath}`);
+    }
+    const existingMode = stat.mode & 0o777;
+    const currentBytes = fs.readFileSync(targetFilePath);
+    const currentVersion = computeContentVersion(currentBytes);
+
+    // Concurrency check
+    if (options.expectedVersion && currentVersion !== options.expectedVersion) {
       throw new Error(
-        'ATOMIC_WRITE_VERIFICATION_FAILED: Written temporary content does not match payload.'
+        `CONFLICT_DETECTED: File was modified concurrently. Expected version '${options.expectedVersion}', but disk version is '${currentVersion}'. Re-inspect before retrying.`
       );
     }
 
-    // 3. Create backup of current file
-    fs.copyFileSync(targetFilePath, backupPath);
-
-    // 4. Atomic swap via rename
-    fs.renameSync(tmpPath, targetFilePath);
-
-    // 5. Clean up backup unless user asked to keep it
-    if (!options.createBackup && fs.existsSync(backupPath)) {
-      try {
-        fs.unlinkSync(backupPath);
-      } catch {}
+    // Pre-flight syntax, types & secrets validation BEFORE touching disk
+    if (options.validateTypeScript !== false) {
+      validateSourceSyntaxAndTypes(newSource, path.basename(targetFilePath));
+    } else {
+      const leak = checkSecretLeak(newSource);
+      if (leak.hasLeak) {
+        throw new Error(`SECURITY_VIOLATION: ${leak.reason}`);
+      }
     }
 
-    const newVersion =
-      'sha256:' + crypto.createHash('sha256').update(newSource).digest('hex');
+    const base = path.basename(targetFilePath);
+    const backupDir = ensureBackupDir(getOutOfRepoMcpBackupDir(targetFilePath));
+    const unique = `${Date.now()}.${process.pid}.${crypto.randomBytes(6).toString('hex')}`;
+    const backupPath = path.join(backupDir, `${base}.${unique}.bak`);
 
-    return {
-      success: true,
-      filePath: targetFilePath,
-      version: newVersion,
-      backupPath: options.createBackup ? backupPath : undefined,
-      message: `Successfully applied atomic source edit with verified syntax and types.`,
-    };
-  } catch (err: any) {
-    // Rollback: clean up temp file
-    if (fs.existsSync(tmpPath)) {
-      try {
-        fs.unlinkSync(tmpPath);
-      } catch {}
+    try {
+      // 1. Create restrictive (0o600) backup of current file inside 0o700 dir
+      if (options.createBackup) {
+        writeFileAtomic(backupPath, currentBytes, 0o600);
+      }
+
+      // 2. Atomic write (O_EXCL + full write loop + fsync + mode preservation + rename)
+      const payloadBytes = Buffer.from(newSource, 'utf-8');
+      writeFileAtomic(targetFilePath, payloadBytes, existingMode);
+
+      // 3. Post-write integrity verification
+      const writtenBytes = fs.readFileSync(targetFilePath);
+      if (!writtenBytes.equals(payloadBytes)) {
+        throw new Error(
+          'ATOMIC_WRITE_VERIFICATION_FAILED: Written content does not match payload.'
+        );
+      }
+
+      const newVersion = computeContentVersion(payloadBytes);
+
+      return {
+        success: true,
+        filePath: targetFilePath,
+        version: newVersion,
+        backupPath: options.createBackup ? backupPath : undefined,
+        message: `Successfully applied atomic source edit with verified syntax and types.`,
+      };
+    } catch (err: any) {
+      // Rollback: restore original file atomically from backup if written
+      if (options.createBackup && fs.existsSync(backupPath)) {
+        try {
+          writeFileAtomic(targetFilePath, currentBytes, existingMode);
+        } catch {}
+      }
+      throw err;
     }
-    // Rollback: restore original file atomically from backup if target was modified/removed
-    if (fs.existsSync(backupPath)) {
-      try {
-        const rbTmp = path.join(dir, `.${base}.rb.${Date.now()}.${process.pid}`);
-        fs.copyFileSync(backupPath, rbTmp);
-        fs.renameSync(rbTmp, targetFilePath);
-        fs.unlinkSync(backupPath);
-      } catch {}
-    }
-    throw err;
-  }
+  });
 }

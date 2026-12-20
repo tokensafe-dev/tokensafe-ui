@@ -1057,7 +1057,9 @@ function isUnsafeUrlAttr(key: string, value: string): boolean {
   return (
     normalized.startsWith('javascript:') ||
     normalized.startsWith('vbscript:') ||
-    normalized.startsWith('data:text/html')
+    normalized.startsWith('data:text/html') ||
+    normalized.startsWith('data:image/svg+xml') ||
+    normalized.startsWith('data:application/xhtml+xml')
   );
 }
 

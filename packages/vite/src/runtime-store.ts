@@ -1,9 +1,21 @@
 export {
   getTokensafeHomeDir,
   getCanonicalWorkspaceRoot,
+  getCanonicalPath,
   getWorkspaceRuntimeId,
   getOutOfRepoBackupDir,
+  ensureBackupDir,
   writeFileAtomic,
+  acquireFileLock,
+  withFileLockSync,
+  withDescriptorLockSync,
+  computeContentVersion,
+  computeOccConflictDiff,
+  decodeUtf8Fatal,
+  isSensitivePath,
+  realpathSegments,
+  resolveWorkspacePath,
+  PathJailError,
   getGlobalRuntimeDescriptorPath,
   getGlobalContractsPath,
   isTokensafeIgnoredInRepo,
@@ -11,4 +23,4 @@ export {
   clearWorkspaceRuntimeDescriptor,
   type RuntimeDescriptorProfile,
   type DescriptorOptions,
-} from 'tokensafe-oumv/runtime-core';
+} from './oumv-contract.js';

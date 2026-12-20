@@ -27,18 +27,19 @@ export interface McpServerConfig {
 function envSessionTokenHeaders(): Record<string, string> {
   for (const name of ['TOKENSAFE_OUMV_AUTH_TOKEN', 'OUMV_TOKEN']) {
     const value = String(process.env[name] ?? '').trim();
-    if (value) return { 'X-OUMV-Session-Token': value };
+    if (value) return { 'X-OUMV-Auth-Token': value, 'X-OUMV-Session-Token': value };
   }
   return {};
 }
 
 async function callDevServerRpc(devServerUrl: string, method: string, params: any) {
-  for (const endpoint of ['/__tokensafe_ui/rpc', '/__agent_dom/rpc']) {
+  for (const endpoint of ['/__oumv/rpc', '/__tokensafe_ui/rpc', '/__agent_dom/rpc']) {
     try {
       const res = await fetch(`${devServerUrl}${endpoint}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...envSessionTokenHeaders() },
         body: JSON.stringify({ method, params }),
+        signal: AbortSignal.timeout(10_000),
       });
       if (res.ok) {
         return await res.json();
@@ -574,13 +575,14 @@ export function createTokensafeMcpServer(config: McpServerConfig = {}) {
           };
         }
 
-        // Write modified file
-        fs.writeFileSync(resolved, patchResult.code, 'utf-8');
+        // Write modified file atomically under canonical file lock with secret check
+        const newVersion = atomicApplySourceEdit(resolved, patchResult.code, {
+          validateTypeScript: false,
+          createBackup: false,
+        }).version;
 
         // Trigger module reload
         await callDevServerRpc(devServerUrl, 'reload_module', { filePath: resolved, componentId });
-
-        const newVersion = 'sha256:' + crypto.createHash('sha256').update(patchResult.code).digest('hex');
 
         return {
           content: [

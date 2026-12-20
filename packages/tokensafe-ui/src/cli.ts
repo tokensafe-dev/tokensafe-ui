@@ -36,18 +36,19 @@ function parseCliArgs(argv: string[]): CliArgs {
 function envSessionTokenHeaders(): Record<string, string> {
   for (const name of ['TOKENSAFE_OUMV_AUTH_TOKEN', 'OUMV_TOKEN']) {
     const value = String(process.env[name] ?? '').trim();
-    if (value) return { 'X-OUMV-Session-Token': value };
+    if (value) return { 'X-OUMV-Auth-Token': value, 'X-OUMV-Session-Token': value };
   }
   return {};
 }
 
 async function callRpc(devServerUrl: string, method: string, params: any) {
-  for (const endpoint of ['/__tokensafe_ui/rpc', '/__agent_dom/rpc']) {
+  for (const endpoint of ['/__oumv/rpc', '/__tokensafe_ui/rpc', '/__agent_dom/rpc']) {
     try {
       const res = await fetch(`${devServerUrl}${endpoint}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...envSessionTokenHeaders() },
         body: JSON.stringify({ method, params }),
+        signal: AbortSignal.timeout(10_000),
       });
       if (res.ok) {
         return await res.json();

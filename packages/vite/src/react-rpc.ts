@@ -18,6 +18,16 @@ import { listOUMVComponentContracts, type OumvContractRecord, type OumvStreamTra
 // solid-js dependency) just to serve observe/verify.
 const loadMcpTools = () => import('@tokensafe-ui/mcp');
 import { getCanonicalWorkspaceRoot, getGlobalContractsPath, getOutOfRepoBackupDir, writeFileAtomic } from './runtime-store.js';
+import {
+  checkSecretLeak,
+  computeContentVersion,
+  computeOccConflictDiff,
+  decodeUtf8Fatal,
+  ensureBackupDir,
+  PathJailError,
+  resolveWorkspacePath,
+  withFileLockSync,
+} from './oumv-contract.js';
 import { applyEditBatch } from './batch-edit.js';
 import { applyPatchHunks } from './patch-hunks.js';
 import { isReadOnlyAbsentMethod } from './read-only.js';
@@ -445,67 +455,12 @@ function extractSymbolRange(source: string, symbolName: string): { source: strin
   return null;
 }
 
-/* §12: credential names every OUMV runtime refuses, even inside the workspace. */
-const SENSITIVE_FILE = /(^|[\\/])(\.env(\..*)?|id_rsa|id_ed25519|\.npmrc|\.pypirc|credentials\.json|secrets\.ya?ml)($|[\\/])|(^|[\\/])(\.git|\.tokensafe[\\/]keys)([\\/]|$)|\.(pem|key)$/i;
-
-function realpathSegments(resolved: string, seen: Set<string> = new Set()): string {
-  const root = path.parse(resolved).root;
-  const segments = path.relative(root, resolved).split(path.sep).filter(Boolean);
-  let current = root;
-  for (let i = 0; i < segments.length; i += 1) {
-    const candidate = path.join(current, segments[i]);
-    let info: fs.Stats | undefined;
-    try {
-      info = fs.lstatSync(candidate, { throwIfNoEntry: false });
-    } catch {
-      return candidate;
-    }
-    if (!info) {
-      return path.join(candidate, ...segments.slice(i + 1));
-    }
-    if (!info.isSymbolicLink()) {
-      current = candidate;
-      continue;
-    }
-    try {
-      current = fs.realpathSync(candidate);
-    } catch (error: any) {
-      if (error?.code !== 'ENOENT') throw error;
-      if (seen.has(candidate)) {
-        throw new Error(`Security Violation: Symlink loop blocked for '${resolved}'.`);
-      }
-      seen.add(candidate);
-      const rawTarget = fs.readlinkSync(candidate);
-      const target = path.isAbsolute(rawTarget)
-        ? path.normalize(rawTarget)
-        : path.resolve(path.dirname(candidate), rawTarget);
-      current = realpathSegments(target, seen);
-    }
-  }
-  return path.resolve(current);
-}
-
 /**
- * Realpath jail for every file operation the controller performs. Same semantics
- * as the MCP guard, kept local on purpose: importing the MCP bundle just to resolve
- * a path cost ~200-400 ms on the first getSource/observe L3.
+ * Realpath jail for every file operation the controller performs. Uses the
+ * canonical `oumv@2df8bce` sensitive-path policy and fail-closed symlink walk.
  */
 function validateProjectPath(inputPath: string, projectRoot: string): string {
-  const canonicalRoot = realpathSegments(path.resolve(projectRoot));
-  const rawTarget = path.isAbsolute(inputPath)
-    ? path.resolve(inputPath)
-    : path.resolve(canonicalRoot, inputPath);
-  const resolved = realpathSegments(rawTarget);
-  const rootWithSep = canonicalRoot.endsWith(path.sep) ? canonicalRoot : canonicalRoot + path.sep;
-  if (resolved !== canonicalRoot && !resolved.startsWith(rootWithSep)) {
-    throw new Error(
-      `Security Violation: Path traversal blocked. Target '${inputPath}' escapes workspace root '${projectRoot}'.`
-    );
-  }
-  if (SENSITIVE_FILE.test(resolved)) {
-    throw new Error(`SECURITY_VIOLATION: access to a credential file is blocked: '${inputPath}'.`);
-  }
-  return resolved;
+  return resolveWorkspacePath(inputPath, projectRoot);
 }
 
 export function createReactOumvController(options: ReactRpcOptions) {
@@ -971,36 +926,28 @@ export function createReactOumvController(options: ReactRpcOptions) {
    */
   const rateBudgets = new Map<string, { limit: number; windowStart: number; used: number }>();
 
-/**
- * §3 idempotent retries (wire 1.6.0): per-session key -> first final result.
- * A retried mutation replays the original answer instead of re-applying it.
- */
-const idempotencyCache = new Map<string, Record<string, unknown>>();
-/** §3 (wire 1.11.0): session:key -> sha256 of the request params it answered. */
-const idempotencyKeys = new Map<string, string>();
+  /**
+   * §3 idempotent retries (wire 1.6.0): scoped per controller instance so
+   * multiple workspaces in one process never share cache entries.
+   */
+  const idempotencyCache = new Map<string, Record<string, unknown>>();
+  /** §3 (wire 1.11.0): session:key -> sha256 of the request params it answered. */
+  const idempotencyKeys = new Map<string, string>();
 
-/** Bounded session/rate/idempotency state (audit Low): a long-lived dev server
- * must not grow these maps once per handshake or once per keyed edit. */
-const MAX_SESSIONS = 512;
-const MAX_IDEMPOTENCY_ENTRIES = 256;
+  /** Bounded session/rate/idempotency state (audit Low). */
+  const MAX_SESSIONS = 512;
+  const MAX_IDEMPOTENCY_ENTRIES = 256;
 
-function pruneSessions(): void {
-  const now = Date.now();
-  for (const [id, expiresAt] of sessions) {
-    if (now > expiresAt) {
-      sessions.delete(id);
-      sessionBindings.delete(id);
-      rateBudgets.delete(id);
+  function pruneSessions(): void {
+    const now = Date.now();
+    for (const [id, expiresAt] of sessions) {
+      if (now > expiresAt) {
+        sessions.delete(id);
+        sessionBindings.delete(id);
+        rateBudgets.delete(id);
+      }
     }
   }
-  while (sessions.size > MAX_SESSIONS) {
-    const oldest = sessions.keys().next().value as string | undefined;
-    if (!oldest) break;
-    sessions.delete(oldest);
-    sessionBindings.delete(oldest);
-    rateBudgets.delete(oldest);
-  }
-}
 
 function realWorkspaceRoot(rootDir: string): string {
   try {
@@ -1026,10 +973,11 @@ const DIGEST_SKIP_DIRS = new Set([
   '.cache', '.turbo', '.output',
 ]);
 
-function globToRegExp(pattern: string): RegExp {
-  const escaped = pattern.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.');
-  return new RegExp(`^${escaped}$`, 'i');
-}
+  function globToRegExp(pattern: string): RegExp {
+    const collapsed = pattern.replace(/\*+/g, '*');
+    const escaped = collapsed.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.');
+    return new RegExp(`^${escaped}$`, 'i');
+  }
 
 /** .gitignore names/globs a walker may skip (paths match by basename). */
 function digestIgnoredPatterns(rootDir: string): { names: Set<string>; globs: RegExp[] } {
@@ -1056,51 +1004,54 @@ function digestIgnoredPatterns(rootDir: string): { names: Set<string>; globs: Re
  * watcher reports a change (or 500 ms pass, for a watcher that missed one):
  * recomputing a whole monorepo per observe put the walk on the event loop.
  */
-const DIGEST_CACHE_TTL_MS = 500;
-const digestCache = new Map<string, { at: number; token: string }>();
+  const DIGEST_CACHE_TTL_MS = 500;
+  /** Instance-scoped workspace digest cache. */
+  const digestCache = new Map<string, { at: number; token: string }>();
 
-/** Drops the cached digest for a workspace (called for every watcher event). */
-function invalidateWorkspaceDigest(rootDir: string): void {
-  digestCache.delete(rootDir);
-}
+  /** Drops the cached digest for a workspace (called for every watcher event). */
+  function invalidateWorkspaceDigest(dir: string): void {
+    digestCache.delete(dir);
+  }
 
-function workspaceDigest(rootDir: string): string {
-  const cached = digestCache.get(rootDir);
-  if (cached && Date.now() - cached.at < DIGEST_CACHE_TTL_MS) return cached.token;
-  const ignored = digestIgnoredPatterns(rootDir);
-  const entries: string[] = [];
-  const walk = (dir: string): void => {
-    let children: fs.Dirent[];
-    try {
-      children = fs.readdirSync(dir, { withFileTypes: true });
-    } catch {
-      return;
-    }
-    for (const child of children) {
-      if (ignored.names.has(child.name) || ignored.globs.some((rx) => rx.test(child.name))) continue;
-      const full = path.join(dir, child.name);
-      if (child.isDirectory()) {
-        if (!DIGEST_SKIP_DIRS.has(child.name)) walk(full);
-        continue;
-      }
-      // Process-local artifacts are not source: a db journal or a log file
-      // rewrites itself on every request and would make the token flap.
-      if (/\.(db|db-wal|db-shm|sqlite3?|sqlite-wal|sqlite-shm|log)$/i.test(child.name)) continue;
+  function workspaceDigest(dir: string): string {
+    const cached = digestCache.get(dir);
+    if (cached && Date.now() - cached.at < DIGEST_CACHE_TTL_MS) return cached.token;
+    const ignored = digestIgnoredPatterns(dir);
+    const entries: string[] = [];
+    const walk = (cur: string): void => {
+      let children: fs.Dirent[];
       try {
-        const stat = fs.statSync(full);
-        const rel = path.relative(rootDir, full).split(path.sep).join('/');
-        entries.push(`${rel}:${stat.size}:${stat.mtimeMs}`);
+        children = fs.readdirSync(cur, { withFileTypes: true });
       } catch {
-        // an unreadable entry contributes nothing
+        return;
       }
-    }
-  };
-  walk(rootDir);
-  entries.sort();
-  const token = 'sha256:' + crypto.createHash('sha256').update(entries.join('\n')).digest('hex');
-  digestCache.set(rootDir, { at: Date.now(), token });
-  return token;
-}
+      for (const child of children) {
+        if (ignored.names.has(child.name) || ignored.globs.some((rx) => rx.test(child.name))) continue;
+        const full = path.join(cur, child.name);
+        if (child.isSymbolicLink()) continue;
+        if (child.isDirectory()) {
+          if (!DIGEST_SKIP_DIRS.has(child.name)) walk(full);
+          continue;
+        }
+        // Process-local artifacts are not source: a db journal or a log file
+        // rewrites itself on every request and would make the token flap.
+        if (/\.(db|db-wal|db-shm|sqlite3?|sqlite-wal|sqlite-shm|log)$/i.test(child.name)) continue;
+        try {
+          const stat = fs.lstatSync(full);
+          if (!stat.isFile()) continue;
+          const rel = path.relative(dir, full).split(path.sep).join('/');
+          entries.push(`${rel}:${stat.size}:${stat.mtimeMs}`);
+        } catch {
+          // an unreadable entry contributes nothing
+        }
+      }
+    };
+    walk(dir);
+    entries.sort();
+    const token = 'sha256:' + crypto.createHash('sha256').update(entries.join('\n')).digest('hex');
+    digestCache.set(dir, { at: Date.now(), token });
+    return token;
+  }
   const SESSION_TTL_SECONDS = 3600;
   // §3.2 (wire 1.8.0): default per-session request budget. A client may ask for a
   // stricter one; it can never loosen it.
@@ -1190,6 +1141,15 @@ function workspaceDigest(rootDir: string): string {
     // Wire 1.11.0: a metered runtime requires a handshake session on every call.
     if (method === 'oumv/disconnect') {
       const closing = String(params.sessionId || '');
+      const bound = sessionBindings.get(closing);
+      if (bound !== undefined && bound !== credentialBinding) {
+        return rpcError(
+          id,
+          ERR_PERMISSION_DENIED,
+          'PERMISSION_DENIED: session belongs to a different credential binding',
+          { reason: 'session_binding_mismatch' }
+        );
+      }
       const closed = sessions.delete(closing);
       sessionBindings.delete(closing);
       rateBudgets.delete(closing);
@@ -1206,7 +1166,7 @@ function workspaceDigest(rootDir: string): string {
         );
       }
       const expiresAt = sessions.get(sessionId);
-      if (!expiresAt || Date.now() > expiresAt || sessionBindings.get(sessionId) !== credentialBinding) {
+      if (!expiresAt || Date.now() > expiresAt) {
         sessions.delete(sessionId);
         sessionBindings.delete(sessionId);
         rateBudgets.delete(sessionId);
@@ -1214,6 +1174,15 @@ function workspaceDigest(rootDir: string): string {
           id,
           ERR_VALIDATION_FAILED,
           'VALIDATION_FAILED: unknown or expired sessionId — re-run oumv/handshake',
+          { reason: 'session_expired', sessionId: params.sessionId }
+        );
+      }
+      if (sessionBindings.get(sessionId) !== credentialBinding) {
+        // Do not evict the legitimate session on a credential binding mismatch.
+        return rpcError(
+          id,
+          ERR_VALIDATION_FAILED,
+          'VALIDATION_FAILED: session credential binding mismatch — re-run oumv/handshake',
           { reason: 'session_expired', sessionId: params.sessionId }
         );
       }
@@ -1241,13 +1210,13 @@ function workspaceDigest(rootDir: string): string {
     switch (method) {
       case 'oumv/handshake':
       case 'handshake': {
-        // §11: serve our own MINOR and every earlier one; another MAJOR is -32006.
+        // §11: serve our own MINOR and every earlier one; another MAJOR or malformed semver is -32006.
         const requestedVersion = String(params?.protocolVersion ?? '').trim();
         if (requestedVersion) {
-          const [majorRaw, minorRaw] = requestedVersion.split('.');
-          const major = Number(majorRaw);
-          const minor = Number(minorRaw);
-          if (!Number.isInteger(major) || !Number.isInteger(minor) || major !== 1 || minor > 11) {
+          const match = /^(\d+)\.(\d+)\.(\d+)$/.exec(requestedVersion);
+          const major = match ? Number(match[1]) : Number.NaN;
+          const minor = match ? Number(match[2]) : Number.NaN;
+          if (!match || !Number.isInteger(major) || !Number.isInteger(minor) || major !== 1 || minor < 0 || minor > 11) {
             return rpcError(
               id,
               ERR_UNSUPPORTED,
@@ -1255,12 +1224,20 @@ function workspaceDigest(rootDir: string): string {
             );
           }
         }
+        pruneSessions();
+        if (sessions.size >= MAX_SESSIONS) {
+          return rpcError(
+            id,
+            ERR_RATE_LIMITED,
+            'RATE_LIMITED: active session limit reached — disconnect an unused session and retry',
+            { reason: 'session_limit_reached', retryAfterMs: 1000 }
+          );
+        }
         const sessionId = `sess-${crypto.randomBytes(8).toString('hex')}`;
         // Wire 1.5.0: honour a client-requested lifetime, clamped to [1, 86400].
         const rawTtl = Number(params?.sessionTtlSeconds);
         const grantedTtl =
           Number.isFinite(rawTtl) && rawTtl > 0 ? Math.min(Math.max(Math.floor(rawTtl), 1), 86400) : SESSION_TTL_SECONDS;
-        pruneSessions();
         sessions.set(sessionId, Date.now() + grantedTtl * 1000);
         sessionBindings.set(sessionId, credentialBinding);
         // Wire 1.8.0: the client may ask for a stricter budget; it can never loosen
@@ -2136,9 +2113,28 @@ function workspaceDigest(rootDir: string): string {
         if (!fs.existsSync(resolved)) {
           return rpcError(id, ERR_RESOURCE_NOT_FOUND, `File not found: ${relPath}`);
         }
+        const MAX_SOURCE_BYTES = 8 * 1024 * 1024;
+        const stat = fs.statSync(resolved);
+        if (!stat.isFile()) {
+          return rpcError(id, ERR_VALIDATION_FAILED, `VALIDATION_FAILED: target is not a regular file: ${relPath}`, {
+            reason: 'not_a_file',
+          });
+        }
+        if (stat.size > MAX_SOURCE_BYTES) {
+          return rpcError(id, ERR_VALIDATION_FAILED, `VALIDATION_FAILED: file exceeds ${MAX_SOURCE_BYTES} bytes: ${relPath}`, {
+            reason: 'file_too_large',
+          });
+        }
         const rawBytes = fs.readFileSync(resolved);
-        const fullSource = rawBytes.toString('utf-8');
-        const version = 'sha256:' + crypto.createHash('sha256').update(rawBytes).digest('hex');
+        let fullSource: string;
+        try {
+          fullSource = decodeUtf8Fatal(rawBytes);
+        } catch {
+          return rpcError(id, ERR_VALIDATION_FAILED, `VALIDATION_FAILED: file is not valid UTF-8: ${relPath}`, {
+            reason: 'invalid_utf8',
+          });
+        }
+        const version = computeContentVersion(rawBytes);
 
         const ifVersion = String(params?.ifVersion || '').trim();
         if (ifVersion && ifVersion === version) {
@@ -2416,26 +2412,35 @@ function workspaceDigest(rootDir: string): string {
         const started = Date.now();
         const MAX_BUILD_OUTPUT_BYTES = 512 * 1024;
         const outcome = await new Promise<{ code: number | null; output: string; timedOut: boolean; truncated: boolean }>((settle) => {
-          let output = '';
+          const chunks: Buffer[] = [];
+          let byteCount = 0;
           let truncated = false;
           let done = false;
           const appendChunk = (chunk: unknown) => {
             if (truncated) return;
-            const text = String(chunk);
-            if (Buffer.byteLength(output, 'utf-8') + Buffer.byteLength(text, 'utf-8') > MAX_BUILD_OUTPUT_BYTES) {
+            const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), 'utf-8');
+            if (byteCount + buf.length > MAX_BUILD_OUTPUT_BYTES) {
               truncated = true;
-              const remaining = Math.max(0, MAX_BUILD_OUTPUT_BYTES - Buffer.byteLength(output, 'utf-8'));
-              output += text.slice(0, remaining);
+              const remaining = Math.max(0, MAX_BUILD_OUTPUT_BYTES - byteCount);
+              if (remaining > 0) {
+                chunks.push(buf.subarray(0, remaining));
+                byteCount += remaining;
+              }
             } else {
-              output += text;
+              chunks.push(buf);
+              byteCount += buf.length;
             }
           };
+          const buildEnv: NodeJS.ProcessEnv = { ...process.env, CI: '1', FORCE_COLOR: '0' };
+          delete buildEnv.TOKENSAFE_OUMV_AUTH_TOKEN;
+          delete buildEnv.OUMV_TOKEN;
           const child = spawn(argv[0], argv.slice(1), {
             cwd: rootDir,
             shell: false,
             detached: process.platform !== 'win32',
-            env: { ...process.env, CI: '1', FORCE_COLOR: '0' },
+            env: buildEnv,
           });
+          const decodeOutput = () => Buffer.concat(chunks).toString('utf-8');
           const killTree = () => {
             try {
               if (process.platform !== 'win32' && child.pid) {
@@ -2451,7 +2456,7 @@ function workspaceDigest(rootDir: string): string {
             if (done) return;
             done = true;
             killTree();
-            settle({ code: null, output, timedOut: true, truncated });
+            settle({ code: null, output: decodeOutput(), timedOut: true, truncated });
           }, timeoutMs);
           child.stdout?.on('data', appendChunk);
           child.stderr?.on('data', appendChunk);
@@ -2459,13 +2464,13 @@ function workspaceDigest(rootDir: string): string {
             if (done) return;
             done = true;
             clearTimeout(timer);
-            settle({ code: 127, output: `${output}${String(error)}`, timedOut: false, truncated });
+            settle({ code: 127, output: `${decodeOutput()}${String(error)}`, timedOut: false, truncated });
           });
           child.on('close', (code) => {
             if (done) return;
             done = true;
             clearTimeout(timer);
-            settle({ code, output, timedOut: false, truncated });
+            settle({ code, output: decodeOutput(), timedOut: false, truncated });
           });
         });
         const diagnostics: Array<Record<string, unknown>> = [];
@@ -2498,6 +2503,14 @@ function workspaceDigest(rootDir: string): string {
 
       case 'oumv/applyEdit':
       case 'oumv/mutate': {
+        // Policy gate runs BEFORE idempotency replay so disabling mutate takes effect immediately.
+        if (isMutateDisabled(rootDir)) {
+          return rpcError(
+            id,
+            ERR_PERMISSION_DENIED,
+            'Workspace policy explicitly prohibits mutations (.tokensafe/oumv.json: permissions.mutate=false)'
+          );
+        }
         // §3 idempotent retries (wire 1.6.0): a keyed mutation that already ran
         // replays its first final result instead of re-applying (and re-conflicting).
         const editIdempotencyKey = typeof params?.idempotencyKey === 'string' ? params.idempotencyKey.trim() : '';
@@ -2524,13 +2537,6 @@ function workspaceDigest(rootDir: string): string {
           invalidateWorkspaceDigest(rootDir);
           return rpcSuccess(id, payload);
         };
-        if (isMutateDisabled(rootDir)) {
-          return rpcError(
-            id,
-            ERR_PERMISSION_DENIED,
-            'Workspace policy explicitly prohibits mutations (.tokensafe/oumv.json: permissions.mutate=false)'
-          );
-        }
 
         // §4.3 batch (wire 1.4.0 `mutate.multiFile`): all-or-nothing over 1..16
         // replace/create/patch items, every one validated before the first write.
@@ -2603,22 +2609,29 @@ function workspaceDigest(rootDir: string): string {
               { reason: 'create_forbids_version' }
             );
           }
-          if (fs.existsSync(resolved)) {
-            return rpcError(id, ERR_CONFLICT, 'CONFLICT_DETECTED: file already exists; use mode=replace with its version', {
-              reason: 'file_exists',
-            });
+          const leak = checkSecretLeak(newSource);
+          if (leak.hasLeak) {
+            return rpcError(id, ERR_SECURITY, `SECURITY_VIOLATION: ${leak.reason}`, { reason: 'secret_leak' });
           }
           try {
             validateSource(resolved, newSource);
           } catch (err: any) {
             return rpcError(id, ERR_SYNTAX, `SYNTAX_ERROR: pre-flight parse failed: ${err.message}`);
           }
-          writeFileAtomic(resolved, newSource);
+          const createOutcome = withFileLockSync(resolved, () => {
+            if (fs.existsSync(resolved)) {
+              return { ok: false as const, error: rpcError(id, ERR_CONFLICT, 'CONFLICT_DETECTED: file already exists; use mode=replace with its version', { reason: 'file_exists' }) };
+            }
+            const buf = Buffer.from(newSource, 'utf-8');
+            writeFileAtomic(resolved, buf);
+            return { ok: true as const, version: computeContentVersion(buf) };
+          });
+          if (!createOutcome.ok) return createOutcome.error;
           return editRespond(
             await attachInlineVerify(params, {
               status: 'APPLIED',
               path: path.relative(rootDir, resolved),
-              newVersion: 'sha256:' + crypto.createHash('sha256').update(newSource).digest('hex'),
+              newVersion: createOutcome.version,
               syntaxCheck: { status: 'passed', tool: '@babel/parser' },
               created: true,
             })
@@ -2628,48 +2641,73 @@ function workspaceDigest(rootDir: string): string {
         // patch mode (spec §4.3, wire 1.3.0): splice exact snippets under OCC,
         // with no bytes written when a hunk fails.
         if (mode === 'patch') {
-          if (!fs.existsSync(resolved)) {
-            return rpcError(id, ERR_RESOURCE_NOT_FOUND, `File not found: ${relPath}`);
-          }
           const hunks: any[] = Array.isArray(params?.hunks) ? params.hunks : [];
           if (hunks.length === 0) {
             return rpcError(id, ERR_VALIDATION_FAILED, 'VALIDATION_FAILED: hunks is required for mode=patch', {
               reason: 'hunks_required',
             });
           }
-          const currentBytes = fs.readFileSync(resolved);
-          const currentText = currentBytes.toString('utf-8');
-          const currentVersion = 'sha256:' + crypto.createHash('sha256').update(currentBytes).digest('hex');
-          let text = currentText;
-          // Wire 1.7.0: shared matcher with hunk windows and actionable -32009
-          // data (`occurrences`/`nearest` + `suggestedWindow`).
-          const patchedHunks = applyPatchHunks(text, hunks);
-          if (!patchedHunks.ok) {
-            return rpcError(id, patchedHunks.code, patchedHunks.message, patchedHunks.data);
-          }
-          text = patchedHunks.text;
-          try {
-            validateSource(resolved, text);
-          } catch (err: any) {
-            return rpcError(id, ERR_SYNTAX, `SYNTAX_ERROR: pre-flight parse failed: ${err.message}`);
-          }
-          if (!expectedVersion || typeof expectedVersion !== 'string') {
-            return rpcError(id, ERR_VALIDATION_FAILED, 'VALIDATION_FAILED: expectedVersion is required to edit an existing file', {
-              reason: 'expected_version_required',
-            });
-          }
-          if (expectedVersion !== currentVersion) {
-            return rpcError(id, ERR_CONFLICT, 'CONFLICT_DETECTED: version mismatch on patch');
-          }
-          writeFileAtomic(resolved, text);
+          const patchOutcome = withFileLockSync(resolved, () => {
+            if (!fs.existsSync(resolved)) {
+              return { ok: false as const, error: rpcError(id, ERR_RESOURCE_NOT_FOUND, `File not found: ${relPath}`) };
+            }
+            const stat = fs.statSync(resolved);
+            if (!stat.isFile()) {
+              return { ok: false as const, error: rpcError(id, ERR_VALIDATION_FAILED, `VALIDATION_FAILED: target is not a regular file: ${relPath}`, { reason: 'not_a_file' }) };
+            }
+            const currentBytes = fs.readFileSync(resolved);
+            const currentVersion = computeContentVersion(currentBytes);
+            // OCC check runs BEFORE hunk/Babel parsing so stale edits fail fast.
+            if (!expectedVersion || typeof expectedVersion !== 'string') {
+              return {
+                ok: false as const,
+                error: rpcError(id, ERR_VALIDATION_FAILED, 'VALIDATION_FAILED: expectedVersion is required to edit an existing file', {
+                  reason: 'expected_version_required',
+                }),
+              };
+            }
+            let currentText: string;
+            try {
+              currentText = decodeUtf8Fatal(currentBytes);
+            } catch {
+              return { ok: false as const, error: rpcError(id, ERR_VALIDATION_FAILED, `VALIDATION_FAILED: file is not valid UTF-8: ${relPath}`, { reason: 'invalid_utf8' }) };
+            }
+            if (expectedVersion !== currentVersion) {
+              return {
+                ok: false as const,
+                error: rpcError(id, ERR_CONFLICT, 'CONFLICT_DETECTED: version mismatch on patch', {
+                  expectedVersion,
+                  actualVersion: currentVersion,
+                }),
+              };
+            }
+            const patchedHunks = applyPatchHunks(currentText, hunks);
+            if (!patchedHunks.ok) {
+              return { ok: false as const, error: rpcError(id, patchedHunks.code, patchedHunks.message, patchedHunks.data) };
+            }
+            const text = patchedHunks.text;
+            const leak = checkSecretLeak(text);
+            if (leak.hasLeak) {
+              return { ok: false as const, error: rpcError(id, ERR_SECURITY, `SECURITY_VIOLATION: ${leak.reason}`, { reason: 'secret_leak' }) };
+            }
+            try {
+              validateSource(resolved, text);
+            } catch (err: any) {
+              return { ok: false as const, error: rpcError(id, ERR_SYNTAX, `SYNTAX_ERROR: pre-flight parse failed: ${err.message}`) };
+            }
+            const outBuf = Buffer.from(text, 'utf-8');
+            writeFileAtomic(resolved, outBuf, stat.mode & 0o777);
+            return { ok: true as const, version: computeContentVersion(outBuf), relocated: patchedHunks.relocated };
+          });
+          if (!patchOutcome.ok) return patchOutcome.error;
           return editRespond(
             await attachInlineVerify(params, {
               status: 'APPLIED',
               path: path.relative(rootDir, resolved),
-              newVersion: 'sha256:' + crypto.createHash('sha256').update(text).digest('hex'),
+              newVersion: patchOutcome.version,
               syntaxCheck: { status: 'passed', tool: '@babel/parser' },
               hunksApplied: hunks.length,
-              ...(patchedHunks.relocated ? { relocated: patchedHunks.relocated } : {}),
+              ...(patchOutcome.relocated ? { relocated: patchOutcome.relocated } : {}),
             })
           );
         }
@@ -2680,19 +2718,35 @@ function workspaceDigest(rootDir: string): string {
               reason: 'replacement_forbidden',
             });
           }
-          if (!fs.existsSync(resolved)) {
-            return rpcError(id, ERR_RESOURCE_NOT_FOUND, `File not found: ${relPath}`);
-          }
-          if (!expectedVersion || typeof expectedVersion !== 'string') {
-            return rpcError(id, ERR_VALIDATION_FAILED, 'VALIDATION_FAILED: expectedVersion is required to delete a file', {
-              reason: 'expected_version_required',
-            });
-          }
-          const currentVersion = 'sha256:' + crypto.createHash('sha256').update(fs.readFileSync(resolved)).digest('hex');
-          if (expectedVersion !== currentVersion) {
-            return rpcError(id, ERR_CONFLICT, 'CONFLICT_DETECTED: version mismatch on delete');
-          }
-          fs.unlinkSync(resolved);
+          const deleteOutcome = withFileLockSync(resolved, () => {
+            if (!fs.existsSync(resolved)) {
+              return { ok: false as const, error: rpcError(id, ERR_RESOURCE_NOT_FOUND, `File not found: ${relPath}`) };
+            }
+            if (!fs.statSync(resolved).isFile()) {
+              return { ok: false as const, error: rpcError(id, ERR_VALIDATION_FAILED, `VALIDATION_FAILED: target is not a regular file: ${relPath}`, { reason: 'not_a_file' }) };
+            }
+            if (!expectedVersion || typeof expectedVersion !== 'string') {
+              return {
+                ok: false as const,
+                error: rpcError(id, ERR_VALIDATION_FAILED, 'VALIDATION_FAILED: expectedVersion is required to delete a file', {
+                  reason: 'expected_version_required',
+                }),
+              };
+            }
+            const currentVersion = computeContentVersion(fs.readFileSync(resolved));
+            if (expectedVersion !== currentVersion) {
+              return {
+                ok: false as const,
+                error: rpcError(id, ERR_CONFLICT, 'CONFLICT_DETECTED: version mismatch on delete', {
+                  expectedVersion,
+                  actualVersion: currentVersion,
+                }),
+              };
+            }
+            fs.unlinkSync(resolved);
+            return { ok: true as const };
+          });
+          if (!deleteOutcome.ok) return deleteOutcome.error;
           return editRespond(
             await attachInlineVerify(params, {
               status: 'APPLIED',
@@ -2721,25 +2775,47 @@ function workspaceDigest(rootDir: string): string {
           } catch (err: any) {
             return rpcError(id, ERR_SECURITY, err.message);
           }
-          if (!fs.existsSync(resolved)) {
-            return rpcError(id, ERR_RESOURCE_NOT_FOUND, `File not found: ${relPath}`);
-          }
-          if (fs.existsSync(target)) {
-            return rpcError(id, ERR_CONFLICT, 'CONFLICT_DETECTED: rename target already exists', {
+          if (target === resolved) {
+            return rpcError(id, ERR_CONFLICT, 'CONFLICT_DETECTED: rename target equals source path', {
               reason: 'target_exists',
             });
           }
-          if (!expectedVersion || typeof expectedVersion !== 'string') {
-            return rpcError(id, ERR_VALIDATION_FAILED, 'VALIDATION_FAILED: expectedVersion is required to rename a file', {
-              reason: 'expected_version_required',
-            });
-          }
-          const currentVersion = 'sha256:' + crypto.createHash('sha256').update(fs.readFileSync(resolved)).digest('hex');
-          if (expectedVersion !== currentVersion) {
-            return rpcError(id, ERR_CONFLICT, 'CONFLICT_DETECTED: version mismatch on rename');
-          }
-          fs.mkdirSync(path.dirname(target), { recursive: true });
-          fs.renameSync(resolved, target);
+          const [firstLock, secondLock] = [resolved, target].sort();
+          const renameOutcome = withFileLockSync(firstLock, () =>
+            withFileLockSync(secondLock, () => {
+              if (!fs.existsSync(resolved)) {
+                return { ok: false as const, error: rpcError(id, ERR_RESOURCE_NOT_FOUND, `File not found: ${relPath}`) };
+              }
+              if (!fs.statSync(resolved).isFile()) {
+                return { ok: false as const, error: rpcError(id, ERR_VALIDATION_FAILED, `VALIDATION_FAILED: rename source must be a regular file: ${relPath}`, { reason: 'not_a_file' }) };
+              }
+              if (fs.existsSync(target)) {
+                return { ok: false as const, error: rpcError(id, ERR_CONFLICT, 'CONFLICT_DETECTED: rename target already exists', { reason: 'target_exists' }) };
+              }
+              if (!expectedVersion || typeof expectedVersion !== 'string') {
+                return {
+                  ok: false as const,
+                  error: rpcError(id, ERR_VALIDATION_FAILED, 'VALIDATION_FAILED: expectedVersion is required to rename a file', {
+                    reason: 'expected_version_required',
+                  }),
+                };
+              }
+              const currentVersion = computeContentVersion(fs.readFileSync(resolved));
+              if (expectedVersion !== currentVersion) {
+                return {
+                  ok: false as const,
+                  error: rpcError(id, ERR_CONFLICT, 'CONFLICT_DETECTED: version mismatch on rename', {
+                    expectedVersion,
+                    actualVersion: currentVersion,
+                  }),
+                };
+              }
+              fs.mkdirSync(path.dirname(target), { recursive: true });
+              fs.renameSync(resolved, target);
+              return { ok: true as const };
+            })
+          );
+          if (!renameOutcome.ok) return renameOutcome.error;
           return editRespond(
             await attachInlineVerify(params, {
               status: 'APPLIED',
@@ -2772,40 +2848,69 @@ function workspaceDigest(rootDir: string): string {
           if (typeof newSource !== 'string' || newSource.length === 0) {
             return rpcError(id, ERR_INVALID_PARAMS, 'replacement is required for mode=symbol');
           }
-          const currentBytes = fs.readFileSync(resolved);
-          const current = currentBytes.toString('utf-8');
-          const currentVersion = 'sha256:' + crypto.createHash('sha256').update(currentBytes).digest('hex');
-          const range = extractSymbol(current, symbol);
-          if (!range) {
-            return rpcError(id, ERR_RESOURCE_NOT_FOUND, `RESOURCE_NOT_FOUND: symbol ${JSON.stringify(symbol)} not found`);
-          }
-          const patched = replaceLinesAt(current, range.startLine, range.endLine, newSource);
-          try {
-            validateSource(resolved, patched);
-          } catch (err: any) {
-            return rpcError(id, ERR_SYNTAX, `SYNTAX_ERROR: pre-flight parse failed: ${err.message}`);
-          }
-          if (expectedVersion !== currentVersion) {
-            return rpcError(id, ERR_CONFLICT, 'CONFLICT_DETECTED: version mismatch on symbol edit');
-          }
-          let backupPath: string | undefined;
-          try {
-            const backupDir = getOutOfRepoBackupDir(rootDir);
-            const target = path.join(backupDir, `${Date.now()}-${path.basename(resolved)}`);
-            writeFileAtomic(target, currentBytes, 0o600);
-            backupPath = target;
-          } catch {
-            backupPath = undefined;
-          }
-          writeFileAtomic(resolved, patched);
+          const symbolOutcome = withFileLockSync(resolved, () => {
+            if (!fs.existsSync(resolved)) {
+              return { ok: false as const, error: rpcError(id, ERR_RESOURCE_NOT_FOUND, `File not found: ${relPath}`) };
+            }
+            const stat = fs.statSync(resolved);
+            if (!stat.isFile()) {
+              return { ok: false as const, error: rpcError(id, ERR_VALIDATION_FAILED, `VALIDATION_FAILED: target is not a regular file: ${relPath}`, { reason: 'not_a_file' }) };
+            }
+            const currentBytes = fs.readFileSync(resolved);
+            const currentVersion = computeContentVersion(currentBytes);
+            // OCC check runs BEFORE symbol/Babel parsing so stale edits fail fast.
+            if (expectedVersion !== currentVersion) {
+              return {
+                ok: false as const,
+                error: rpcError(id, ERR_CONFLICT, 'CONFLICT_DETECTED: version mismatch on symbol edit', {
+                  expectedVersion,
+                  actualVersion: currentVersion,
+                }),
+              };
+            }
+            let current: string;
+            try {
+              current = decodeUtf8Fatal(currentBytes);
+            } catch {
+              return { ok: false as const, error: rpcError(id, ERR_VALIDATION_FAILED, `VALIDATION_FAILED: file is not valid UTF-8: ${relPath}`, { reason: 'invalid_utf8' }) };
+            }
+            const range = extractSymbol(current, symbol);
+            if (!range) {
+              return { ok: false as const, error: rpcError(id, ERR_RESOURCE_NOT_FOUND, `RESOURCE_NOT_FOUND: symbol ${JSON.stringify(symbol)} not found`) };
+            }
+            const patched = replaceLinesAt(current, range.startLine, range.endLine, newSource);
+            const leak = checkSecretLeak(patched);
+            if (leak.hasLeak) {
+              return { ok: false as const, error: rpcError(id, ERR_SECURITY, `SECURITY_VIOLATION: ${leak.reason}`, { reason: 'secret_leak' }) };
+            }
+            try {
+              validateSource(resolved, patched);
+            } catch (err: any) {
+              return { ok: false as const, error: rpcError(id, ERR_SYNTAX, `SYNTAX_ERROR: pre-flight parse failed: ${err.message}`) };
+            }
+            let backupPath: string | undefined;
+            try {
+              const backupDir = ensureBackupDir(getOutOfRepoBackupDir(rootDir));
+              const unique = `${Date.now()}-${process.pid}-${crypto.randomBytes(6).toString('hex')}`;
+              const target = path.join(backupDir, `${unique}-${path.basename(resolved)}`);
+              writeFileAtomic(target, currentBytes, 0o600);
+              backupPath = target;
+            } catch {
+              backupPath = undefined;
+            }
+            const outBuf = Buffer.from(patched, 'utf-8');
+            writeFileAtomic(resolved, outBuf, stat.mode & 0o777);
+            return { ok: true as const, version: computeContentVersion(outBuf), backupPath };
+          });
+          if (!symbolOutcome.ok) return symbolOutcome.error;
           return editRespond(
             await attachInlineVerify(params, {
               status: 'APPLIED',
               path: path.relative(rootDir, resolved),
               symbol,
-              newVersion: 'sha256:' + crypto.createHash('sha256').update(patched).digest('hex'),
+              newVersion: symbolOutcome.version,
               syntaxCheck: { status: 'passed', tool: '@babel/parser' },
-              ...(backupPath ? { backupPath } : {}),
+              ...(symbolOutcome.backupPath ? { backupPath: symbolOutcome.backupPath } : {}),
             })
           );
         }
@@ -2840,14 +2945,30 @@ function workspaceDigest(rootDir: string): string {
             })
           );
         } catch (err: any) {
-          const msg = String(err?.message || err);
-          if (msg.includes('CONFLICT_DETECTED')) {
-            return rpcError(id, ERR_CONFLICT, msg);
+          if (err instanceof PathJailError) {
+            return rpcError(id, err.code, err.message, { reason: err.reason });
           }
-          if (msg.includes('SYNTAX_ERROR') || msg.includes('TYPESCRIPT_DIAGNOSTIC_ERROR')) {
+          if (err?.code === ERR_CONFLICT || err?.code === ERR_SYNTAX || err?.code === ERR_SECURITY) {
+            return rpcError(id, err.code, String(err.message));
+          }
+          const msg = String(err?.message || err);
+          if (msg.startsWith('CONFLICT_DETECTED')) {
+            let diffData: Record<string, unknown> | undefined;
+            try {
+              const actualBytes = fs.readFileSync(resolved);
+              const actualText = decodeUtf8Fatal(actualBytes);
+              diffData = {
+                expectedVersion,
+                actualVersion: computeContentVersion(actualBytes),
+                ...computeOccConflictDiff(String(newSource ?? ''), actualText),
+              };
+            } catch {}
+            return rpcError(id, ERR_CONFLICT, msg, diffData);
+          }
+          if (msg.startsWith('SYNTAX_ERROR') || msg.startsWith('TYPESCRIPT_DIAGNOSTIC_ERROR')) {
             return rpcError(id, ERR_SYNTAX, msg);
           }
-          if (msg.includes('SECURITY_VIOLATION')) {
+          if (msg.startsWith('SECURITY_VIOLATION')) {
             return rpcError(id, ERR_SECURITY, msg);
           }
           return rpcError(id, ERR_INTERNAL, msg);

@@ -36,7 +36,10 @@ export interface BridgeBrokerOptions {
 function safeEqual(left: string, right: string): boolean {
   const a = Buffer.from(String(left));
   const b = Buffer.from(String(right));
-  if (a.length !== b.length) return false;
+  if (a.length !== b.length) {
+    crypto.timingSafeEqual(a, a);
+    return false;
+  }
   return crypto.timingSafeEqual(a, b);
 }
 
@@ -60,17 +63,23 @@ export class BridgeBroker {
 
   register(url: string, title: string): BridgeSession {
     this.sweep();
-    while (this.sessions.size >= this.maxSessions) {
-      let oldestId: string | undefined;
+    if (this.sessions.size >= this.maxSessions) {
+      // Only evict idle/disconnected sessions; never let unauthenticated
+      // registration churn kick out live connected browser tabs.
+      let oldestDisconnectedId: string | undefined;
       let oldestSeen = Infinity;
+      const now = Date.now();
       for (const [id, existing] of this.sessions) {
+        if (this.isConnected(id, now)) continue;
         if (existing.lastSeen < oldestSeen) {
           oldestSeen = existing.lastSeen;
-          oldestId = id;
+          oldestDisconnectedId = id;
         }
       }
-      if (!oldestId) break;
-      this.sessions.delete(oldestId);
+      if (!oldestDisconnectedId) {
+        throw new Error('Bridge session capacity reached: all slots are active connected tabs');
+      }
+      this.sessions.delete(oldestDisconnectedId);
     }
     const session: BridgeSession = {
       sessionId: crypto.randomUUID(),

@@ -52,6 +52,7 @@ import {
   oumvTokensMatch,
   presentedOumvSessionToken,
   resolveOumvSessionToken,
+  clearWorkspaceRuntimeDescriptor,
 } from '@tokensafe-ui/vite';
 import type { BridgeChannel } from '@tokensafe-ui/vite';
 
@@ -154,6 +155,31 @@ function readBody(req: TokenSafeRequest, limitBytes = 4 * 1024 * 1024): Promise<
   });
 }
 
+function isBlockedStaticPath(rawPathname: string): 'ok' | 'bad_encoding' | 'blocked' {
+  let decoded = rawPathname;
+  for (let round = 0; round < 4; round += 1) {
+    let next: string;
+    try {
+      next = decodeURIComponent(decoded);
+    } catch {
+      return 'bad_encoding';
+    }
+    if (next === decoded) break;
+    decoded = next;
+  }
+  if (/%[0-9a-f]{2}/i.test(decoded)) {
+    return 'blocked';
+  }
+  const normalized = path.posix.normalize('/' + decoded.replace(/\\/g, '/').replace(/^\/+/, ''));
+  const segments = normalized.toLowerCase().split('/').filter(Boolean);
+  const envAllow = new Set(['.env.example', '.env.sample', '.env.template']);
+  for (const seg of segments) {
+    if (seg === '.tokensafe' || seg === '.git') return 'blocked';
+    if ((seg === '.env' || seg.startsWith('.env.')) && !envAllow.has(seg)) return 'blocked';
+  }
+  return 'ok';
+}
+
 function sendJson(res: TokenSafeResponse, status: number, body: unknown): void {
   const text = JSON.stringify(body);
   res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' });
@@ -195,14 +221,17 @@ export function createBridgeMiddleware(options: BridgeMiddlewareOptions): Bridge
     const query = new URLSearchParams(search);
     // The runtime descriptor under .tokensafe can carry the OUMV session token;
     // the dev server must never serve it (same rule as the Vite fs.deny entry).
-    if (pathname === '/.tokensafe' || pathname.startsWith('/.tokensafe/')) {
+    const staticCheck = isBlockedStaticPath(pathname);
+    if (staticCheck !== 'ok') {
       const mutable = res as any;
+      const status = staticCheck === 'bad_encoding' ? 400 : 404;
+      const body = staticCheck === 'bad_encoding' ? 'Bad Request' : 'Not found';
       if (typeof mutable.writeHead === 'function') {
-        mutable.writeHead(404, { 'Content-Type': 'text/plain' });
+        mutable.writeHead(status, { 'Content-Type': 'text/plain' });
       } else {
-        mutable.statusCode = 404;
+        mutable.statusCode = status;
       }
-      res.end('Not found');
+      res.end(body);
       return;
     }
     if (process.env.TOKENSAFE_BUILDER_LOG) {
@@ -295,13 +324,14 @@ export function createBridgeMiddleware(options: BridgeMiddlewareOptions): Bridge
     }
 
     // §2.2: a JSON-RPC endpoint refuses a body that is not JSON.
-    const contentType = String((req.headers || {})['content-type'] || '');
-    if (contentType && !contentType.toLowerCase().includes('application/json')) {
+    const rawContentType = String((req.headers || {})['content-type'] || '');
+    const mediaType = rawContentType.split(';')[0].trim().toLowerCase();
+    if (mediaType !== 'application/json') {
       // The fixture checks both the status and the JSON-RPC error code.
       sendJson(res, 415, {
         jsonrpc: '2.0',
         id: null,
-        error: { code: -32600, message: `Invalid Request: unsupported content-type ${contentType}` },
+        error: { code: -32600, message: `Invalid Request: unsupported content-type ${rawContentType || 'none'}` },
       });
       return;
     }
@@ -353,8 +383,12 @@ export function createBridgeMiddleware(options: BridgeMiddlewareOptions): Bridge
         }
 
         if (kind === 'register') {
-          const session = broker.register(payload.url, payload.title);
-          sendJson(res, 200, { sessionId: session.sessionId, token: session.token });
+          try {
+            const session = broker.register(payload.url, payload.title);
+            sendJson(res, 200, { sessionId: session.sessionId, token: session.token });
+          } catch (err: any) {
+            sendJson(res, 503, { error: err?.message ?? 'bridge session capacity reached' });
+          }
           return;
         }
 
@@ -509,8 +543,16 @@ export async function* devServerBuilder(options: unknown, context: any): AsyncIt
     ...(Array.isArray(ngAllowedHosts) ? { allowedHosts: ngAllowedHosts.map(String) } : {}),
   });
 
-  yield* official.execute(options, context, {
-    indexHtmlTransformer: async (html: string) => injectBridgeScript(html),
-    middleware: [middleware],
-  });
+  try {
+    yield* official.execute(options, context, {
+      indexHtmlTransformer: async (html: string) => injectBridgeScript(html),
+      middleware: [middleware],
+    });
+  } finally {
+    try {
+      clearWorkspaceRuntimeDescriptor(rootDir, 'frontend');
+    } catch {
+      /* shutdown cleanup is best effort */
+    }
+  }
 }

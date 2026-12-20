@@ -1,49 +1,6 @@
-import fs from 'node:fs';
-import path from 'node:path';
+import { PathJailError, isSensitivePath, realpathSegments, resolveWorkspacePath } from './oumv-contract.js';
 
-/**
- * The credential set every OUMV runtime refuses to read or write: a `.env`, a
- * private key or a registry credential is never agent-visible source, even
- * inside the workspace (spec §12).
- */
-const SENSITIVE_FILE = /(^|[\\/])(\.env(\..*)?|id_rsa|id_ed25519|\.npmrc|\.pypirc|credentials\.json|secrets\.ya?ml)($|[\\/])|(^|[\\/])(\.git|\.tokensafe[\\/]keys)([\\/]|$)|\.(pem|key)$/i;
-
-function realpathSegments(resolved: string, seen: Set<string> = new Set()): string {
-  const root = path.parse(resolved).root;
-  const segments = path.relative(root, resolved).split(path.sep).filter(Boolean);
-  let current = root;
-  for (let i = 0; i < segments.length; i += 1) {
-    const candidate = path.join(current, segments[i]);
-    let info: fs.Stats | undefined;
-    try {
-      info = fs.lstatSync(candidate, { throwIfNoEntry: false });
-    } catch {
-      return candidate;
-    }
-    if (!info) {
-      return path.join(candidate, ...segments.slice(i + 1));
-    }
-    if (!info.isSymbolicLink()) {
-      current = candidate;
-      continue;
-    }
-    try {
-      current = fs.realpathSync(candidate);
-    } catch (error: any) {
-      if (error?.code !== 'ENOENT') throw error;
-      if (seen.has(candidate)) {
-        throw new Error(`Security Violation: Symlink loop blocked for '${resolved}'.`);
-      }
-      seen.add(candidate);
-      const rawTarget = fs.readlinkSync(candidate);
-      const target = path.isAbsolute(rawTarget)
-        ? path.normalize(rawTarget)
-        : path.resolve(path.dirname(candidate), rawTarget);
-      current = realpathSegments(target, seen);
-    }
-  }
-  return path.resolve(current);
-}
+export { isSensitivePath, realpathSegments, resolveWorkspacePath, PathJailError };
 
 /**
  * Workspace Boundary Guard with Canonical Symlink Resolution.
@@ -51,26 +8,7 @@ function realpathSegments(resolved: string, seen: Set<string> = new Set()): stri
  * blocking directory traversal and symlink escapes (including non-existent targets).
  */
 export function validateWorkspacePath(inputPath: string, projectRoot: string): string {
-  const canonicalRoot = realpathSegments(path.resolve(projectRoot));
-  const rawTarget = path.isAbsolute(inputPath)
-    ? path.resolve(inputPath)
-    : path.resolve(canonicalRoot, inputPath);
-  const resolvedTarget = realpathSegments(rawTarget);
-
-  const rootWithSep = canonicalRoot.endsWith(path.sep) ? canonicalRoot : canonicalRoot + path.sep;
-  if (resolvedTarget !== canonicalRoot && !resolvedTarget.startsWith(rootWithSep)) {
-    throw new Error(
-      `Security Violation: Path traversal blocked. Target '${inputPath}' escapes workspace root '${projectRoot}'.`
-    );
-  }
-
-  if (SENSITIVE_FILE.test(resolvedTarget)) {
-    throw new Error(
-      `SECURITY_VIOLATION: access to a credential file is blocked: '${inputPath}'.`
-    );
-  }
-
-  return resolvedTarget;
+  return resolveWorkspacePath(inputPath, projectRoot);
 }
 
 /**

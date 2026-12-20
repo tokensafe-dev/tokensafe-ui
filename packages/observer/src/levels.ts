@@ -230,6 +230,31 @@ function buildL2Contract(root: HTMLElement, options: ObservationOptions): Contra
   };
 }
 
+function isSafeL3Path(candidatePath: string, rootDir: string): string | null {
+  try {
+    const canonicalRoot = fs.existsSync(rootDir) ? fs.realpathSync(rootDir) : path.resolve(rootDir);
+    const abs = path.isAbsolute(candidatePath) ? path.resolve(candidatePath) : path.resolve(canonicalRoot, candidatePath);
+    if (!fs.existsSync(abs)) return null;
+    const resolved = fs.realpathSync(abs);
+    const rootWithSep = canonicalRoot.endsWith(path.sep) ? canonicalRoot : canonicalRoot + path.sep;
+    if (resolved !== canonicalRoot && !resolved.startsWith(rootWithSep)) return null;
+    if (/(^|[\\/])\.git([\\/]|$)/i.test(resolved)) return null;
+    if (/(^|[\\/])\.tokensafe[\\/]keys([\\/]|$)/i.test(resolved)) return null;
+    const base = path.basename(resolved).toLowerCase();
+    const envAllow = new Set(['.env.example', '.env.sample', '.env.template']);
+    const exactDeny = new Set(['.npmrc', '.pypirc', '.netrc', 'credentials.json', 'service_account.json', 'secrets.json', 'secrets.yaml', 'secrets.yml']);
+    if (exactDeny.has(base)) return null;
+    if ((base === '.env' || base.startsWith('.env.')) && !envAllow.has(base)) return null;
+    if (['id_rsa', 'id_dsa', 'id_ecdsa', 'id_ed25519'].some((p) => base.startsWith(p))) return null;
+    if (['.pem', '.key', '.p12', '.pfx', '.jks', '.keystore'].some((ext) => base.endsWith(ext))) return null;
+    const stat = fs.statSync(resolved);
+    if (!stat.isFile()) return null;
+    return resolved;
+  } catch {
+    return null;
+  }
+}
+
 function buildL3Source(root: HTMLElement, options: ObservationOptions): SourceSnapshot {
   const rootAgentId = root.getAttribute('data-agent-id') || 'root';
   const componentId = options.componentId || rootAgentId.split(':')[0] || 'app';
@@ -237,19 +262,23 @@ function buildL3Source(root: HTMLElement, options: ObservationOptions): SourceSn
 
   let source = options.sourceCode;
   let resolvedFilePath = options.filePath || (instance?.config as any)?.filePath;
+  const rootDir = options.projectRoot || (typeof process !== 'undefined' ? process.cwd() : '.');
 
-  // 1. Try reading from designated filePath
-  if (!source && resolvedFilePath && typeof fs !== 'undefined' && fs.existsSync) {
+  // 1. Try reading from designated filePath (strictly jailed inside rootDir)
+  if (!source && resolvedFilePath && typeof fs !== 'undefined' && typeof fs.existsSync === 'function') {
     try {
-      if (fs.existsSync(resolvedFilePath)) {
-        source = fs.readFileSync(resolvedFilePath, 'utf-8');
+      const safePath = isSafeL3Path(resolvedFilePath, rootDir);
+      if (safePath) {
+        resolvedFilePath = safePath;
+        source = fs.readFileSync(safePath, 'utf-8');
+      } else {
+        resolvedFilePath = undefined;
       }
     } catch {}
   }
 
   // 2. Try searching workspace files if in Node.js environment
   if (!source && typeof process !== 'undefined') {
-    const rootDir = options.projectRoot || process.cwd();
     const found = searchComponentFile(rootDir, componentId);
     if (found) {
       resolvedFilePath = found.filePath;

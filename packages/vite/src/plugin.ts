@@ -8,6 +8,12 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { transformAgentDomJsx } from './transformer.js';
 import type { ComponentPatch } from '@tokensafe-ui/patcher';
+import {
+  checkSecretLeak,
+  resolveWorkspacePath,
+  withFileLockSync,
+  writeFileAtomic,
+} from './oumv-contract.js';
 
 // The native SolidJS runtime is loaded lazily and only by the native bridge.
 // A React/Vue app must never evaluate solid-js just because it imports this plugin.
@@ -289,7 +295,21 @@ export function tokensafeUi(options: TokensafeUiPluginOptions = {}): Plugin {
       return {
         server: {
           fs: {
-            deny: ['.env', '.env.*', '*.{crt,pem}', '**/.git/**', '.tokensafe/**', '**/.tokensafe/**'],
+            deny: [
+              '.env',
+              '.env.*',
+              '.npmrc',
+              '.pypirc',
+              '.netrc',
+              'credentials.json',
+              'service_account.json',
+              'secrets.{json,yaml,yml}',
+              'id_{rsa,dsa,ecdsa,ed25519}*',
+              '*.{crt,pem,key,p12,pfx,jks,keystore}',
+              '**/.git/**',
+              '.tokensafe/**',
+              '**/.tokensafe/**',
+            ],
           },
         },
       };
@@ -518,24 +538,28 @@ export function tokensafeUi(options: TokensafeUiPluginOptions = {}): Plugin {
             return;
           }
 
-          let body = '';
+          const chunks: Buffer[] = [];
+          let byteLen = 0;
           let tooLarge = false;
           req.on('data', (chunk: any) => {
             if (tooLarge) return;
-            body += chunk;
+            const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+            byteLen += buf.length;
             // §2.2: maxBodyBytes is a transport failure, checked before parsing.
-            if (Buffer.byteLength(body, 'utf-8') > MAX_BODY_BYTES) {
+            if (byteLen > MAX_BODY_BYTES) {
               tooLarge = true;
-              body = '';
+              chunks.length = 0;
+              res.statusCode = 413;
+              res.end();
+              if (typeof req.destroy === 'function') req.destroy();
+              return;
             }
+            chunks.push(buf);
           });
 
           req.on('end', async () => {
-            if (tooLarge) {
-              res.statusCode = 413;
-              res.end();
-              return;
-            }
+            if (tooLarge) return;
+            const body = Buffer.concat(chunks).toString('utf-8');
             res.setHeader('Content-Type', 'application/json');
             let payload: any;
             try {
@@ -698,7 +722,25 @@ export function tokensafeUi(options: TokensafeUiPluginOptions = {}): Plugin {
       const nativeGuard = createGuard(false);
 
       // JSON-RPC / HTTP Bridge endpoint for AI agents
+      const configuredHost = server.config?.server?.host;
+      const nativeNonLoopbackWithoutAuth = isNonLoopbackBindHost(configuredHost) && !requireAuth;
       const handleRpc = async (req: any, res: any) => {
+        if (nativeNonLoopbackWithoutAuth) {
+          res.statusCode = 403;
+          res.setHeader('Content-Type', 'application/json');
+          res.end(
+            JSON.stringify({
+              jsonrpc: '2.0',
+              id: null,
+              error: {
+                code: -32007,
+                message: 'PERMISSION_DENIED: non-loopback OUMV binding requires auth',
+                data: { reason: 'token_required_non_loopback' },
+              },
+            })
+          );
+          return;
+        }
         if (!admitOumvHttp(nativeGuard, req, res)) return;
         if (req.method === 'POST' && !isAuthorized(req)) {
           denyUnauthorized(res);
@@ -710,8 +752,8 @@ export function tokensafeUi(options: TokensafeUiPluginOptions = {}): Plugin {
           res.end(JSON.stringify({ error: 'Method not allowed' }));
           return;
         }
-        const contentType = String(req.headers['content-type'] || '');
-        if (!contentType.toLowerCase().includes('application/json')) {
+        const contentType = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
+        if (contentType !== 'application/json') {
           res.setHeader('Content-Type', 'application/json');
           res.statusCode = 415;
           res.end(
@@ -728,23 +770,27 @@ export function tokensafeUi(options: TokensafeUiPluginOptions = {}): Plugin {
         // orders of magnitude above a patch and keeps a hostile page from
         // buffering arbitrary data in the dev server.
         const NATIVE_MAX_BODY_BYTES = 1024 * 1024;
-        let body = '';
+        const chunks: Buffer[] = [];
+        let byteLen = 0;
         let tooLarge = false;
         req.on('data', (chunk: any) => {
           if (tooLarge) return;
-          body += chunk;
-          if (Buffer.byteLength(body, 'utf-8') > NATIVE_MAX_BODY_BYTES) {
+          const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+          byteLen += buf.length;
+          if (byteLen > NATIVE_MAX_BODY_BYTES) {
             tooLarge = true;
-            body = '';
+            chunks.length = 0;
+            res.statusCode = 413;
+            res.end();
+            if (typeof req.destroy === 'function') req.destroy();
+            return;
           }
+          chunks.push(buf);
         });
 
         req.on('end', async () => {
-          if (tooLarge) {
-            res.statusCode = 413;
-            res.end();
-            return;
-          }
+          if (tooLarge) return;
+          const body = Buffer.concat(chunks).toString('utf-8');
           res.setHeader('Content-Type', 'application/json');
 
           try {
@@ -775,34 +821,11 @@ export function tokensafeUi(options: TokensafeUiPluginOptions = {}): Plugin {
             }
             const resolveProjectFile = (candidate: string): string | null => {
               if (!candidate) return null;
-              const abs = path.isAbsolute(candidate)
-                ? path.resolve(candidate)
-                : path.resolve(projectRoot, candidate);
-              // Resolve existing ancestors so a symlink cannot point a write
-              // outside the workspace; a not-yet-created file is allowed only
-              // when its nearest existing ancestor is inside the root.
-              let probe = abs;
-              const suffix: string[] = [];
-              while (!fs.existsSync(probe)) {
-                const parent = path.dirname(probe);
-                if (parent === probe) break;
-                suffix.unshift(path.basename(probe));
-                probe = parent;
-              }
-              let realProbe: string;
               try {
-                realProbe = fs.realpathSync(probe);
+                return resolveWorkspacePath(candidate, projectRoot);
               } catch {
                 return null;
               }
-              const resolved = path.join(realProbe, ...suffix);
-              if (resolved !== projectRoot && !resolved.startsWith(projectRoot + path.sep)) return null;
-              const rel = path.relative(projectRoot, resolved);
-              if (/(^|[\\/])(\.env(\..*)?|\.git|\.npmrc|\.pypirc|credentials\.json|secrets\.ya?ml)([\\/]|$)/i.test(rel)) return null;
-              if (/(^|[\\/])id_(rsa|ed25519)[^\\/]*([\\/]|$)/i.test(rel)) return null;
-              if (/(^|[\\/])\.tokensafe[\\/]keys([\\/]|$)/i.test(rel)) return null;
-              if (/\.(pem|key)$/i.test(rel)) return null;
-              return resolved;
             };
 
             switch (method) {
@@ -958,60 +981,38 @@ export function tokensafeUi(options: TokensafeUiPluginOptions = {}): Plugin {
                   );
                   break;
                 }
-                if (!fs.existsSync(resolvedPath)) {
-                  res.statusCode = 404;
-                  res.end(
-                    JSON.stringify({
-                      jsonrpc: '2.0',
-                      id: payload.id ?? 1,
-                      error: { message: `File not found: ${resolvedPath}` },
-                    })
-                  );
+                const mutateOutcome = withFileLockSync(resolvedPath, () => {
+                  if (!fs.existsSync(resolvedPath)) {
+                    return { status: 404, error: { message: `File not found: ${resolvedPath}` } };
+                  }
+                  const stat = fs.statSync(resolvedPath);
+                  if (!stat.isFile()) {
+                    return { status: 400, error: { message: 'target is not a regular file' } };
+                  }
+                  const source = fs.readFileSync(resolvedPath, 'utf-8');
+                  const version = crypto.createHash('sha256').update(source).digest('hex').slice(0, 16);
+                  if (!expectedVersion) {
+                    return { status: 409, error: { message: 'expectedVersion is required for existing files', version } };
+                  }
+                  if (expectedVersion !== version) {
+                    return { status: 409, error: { message: 'stale version: the file changed since it was read', version } };
+                  }
+                  const patchResult = patcher.applyPatch(source, patch);
+                  if (!patchResult.success) {
+                    return { status: 400, error: { message: patchResult.error } };
+                  }
+                  const leak = checkSecretLeak(patchResult.code);
+                  if (leak.hasLeak) {
+                    return { status: 403, error: { code: -32003, message: `SECURITY_VIOLATION: ${leak.reason}` } };
+                  }
+                  writeFileAtomic(resolvedPath, patchResult.code, stat.mode & 0o777);
+                  return { status: 200, ok: true };
+                });
+                if (!mutateOutcome.ok) {
+                  res.statusCode = mutateOutcome.status;
+                  res.end(JSON.stringify({ jsonrpc: '2.0', id: payload.id ?? 1, error: mutateOutcome.error }));
                   break;
                 }
-                const source = fs.readFileSync(resolvedPath, 'utf-8');
-                const version = crypto.createHash('sha256').update(source).digest('hex').slice(0, 16);
-                if (!expectedVersion) {
-                  res.statusCode = 409;
-                  res.end(
-                    JSON.stringify({
-                      jsonrpc: '2.0',
-                      id: payload.id ?? 1,
-                      error: { message: 'expectedVersion is required for existing files', version },
-                    })
-                  );
-                  break;
-                }
-                if (expectedVersion !== version) {
-                  res.statusCode = 409;
-                  res.end(
-                    JSON.stringify({
-                      jsonrpc: '2.0',
-                      id: payload.id ?? 1,
-                      error: { message: 'stale version: the file changed since it was read', version },
-                    })
-                  );
-                  break;
-                }
-                const patchResult = patcher.applyPatch(source, patch);
-                if (!patchResult.success) {
-                  res.statusCode = 400;
-                  res.end(
-                    JSON.stringify({
-                      jsonrpc: '2.0',
-                      id: payload.id ?? 1,
-                      error: { message: patchResult.error },
-                    })
-                  );
-                  break;
-                }
-                let mode = 0o600;
-                try {
-                  mode = fs.statSync(resolvedPath).mode & 0o777;
-                } catch {}
-                const tmpPath = `${resolvedPath}.tmp-${process.pid}-${Date.now()}`;
-                fs.writeFileSync(tmpPath, patchResult.code, { encoding: 'utf-8', mode });
-                fs.renameSync(tmpPath, resolvedPath);
                 res.end(
                   JSON.stringify({
                     jsonrpc: '2.0',
@@ -1061,15 +1062,14 @@ export function tokensafeUi(options: TokensafeUiPluginOptions = {}): Plugin {
 
                     for (const cand of candidates) {
                       const resolvedCand = resolveProjectFile(String(cand));
-                      if (resolvedCand && fs.existsSync(resolvedCand)) {
+                      if (resolvedCand && /\.(tsx?|jsx?)$/.test(resolvedCand) && fs.existsSync(resolvedCand)) {
                         try {
                           const mod = await server.ssrLoadModule(resolvedCand);
-                          for (const exp of Object.values(mod)) {
-                            if (typeof exp === 'function' && !core.activeInstances.has(componentId)) {
-                              try {
-                                exp();
-                              } catch {}
-                            }
+                          const candidateExport = mod?.[componentId] ?? mod?.default;
+                          if (typeof candidateExport === 'function' && candidateExport.length === 0 && !core.activeInstances.has(componentId)) {
+                            try {
+                              candidateExport();
+                            } catch {}
                           }
                         } catch {}
                         if (core.activeInstances.has(componentId)) break;
@@ -1105,15 +1105,14 @@ export function tokensafeUi(options: TokensafeUiPluginOptions = {}): Plugin {
 
                     for (const cand of candidates) {
                       const resolvedCand = resolveProjectFile(String(cand));
-                      if (resolvedCand && fs.existsSync(resolvedCand)) {
+                      if (resolvedCand && /\.(tsx?|jsx?)$/.test(resolvedCand) && fs.existsSync(resolvedCand)) {
                         try {
                           const mod = await server.ssrLoadModule(resolvedCand);
-                          for (const exp of Object.values(mod)) {
-                            if (typeof exp === 'function' && !core.activeInstances.has(componentId)) {
-                              try {
-                                exp();
-                              } catch {}
-                            }
+                          const candidateExport = mod?.[componentId] ?? mod?.default;
+                          if (typeof candidateExport === 'function' && candidateExport.length === 0 && !core.activeInstances.has(componentId)) {
+                            try {
+                              candidateExport();
+                            } catch {}
                           }
                         } catch {}
                         if (core.activeInstances.has(componentId)) break;
@@ -1198,42 +1197,38 @@ export function tokensafeUi(options: TokensafeUiPluginOptions = {}): Plugin {
                   return;
                 }
 
-                if (!fs.existsSync(resolvedPath)) {
-                  res.statusCode = 404;
-                  res.end(
-                    JSON.stringify({ error: `File not found: ${resolvedPath}` })
-                  );
+                const patchOutcome = withFileLockSync(resolvedPath, () => {
+                  if (!fs.existsSync(resolvedPath)) {
+                    return { status: 404, body: { error: `File not found: ${resolvedPath}` } };
+                  }
+                  const stat = fs.statSync(resolvedPath);
+                  if (!stat.isFile()) {
+                    return { status: 400, body: { error: 'target is not a regular file' } };
+                  }
+                  const source = fs.readFileSync(resolvedPath, 'utf-8');
+                  const version = crypto.createHash('sha256').update(source).digest('hex').slice(0, 16);
+                  if (!expectedVersion) {
+                    return { status: 409, body: { error: 'expectedVersion is required for existing files', version } };
+                  }
+                  if (expectedVersion !== version) {
+                    return { status: 409, body: { error: 'stale version: the file changed since it was read', version } };
+                  }
+                  const patchResult = patcher.applyPatch(source, patch);
+                  if (!patchResult.success) {
+                    return { status: 400, body: { error: patchResult.error } };
+                  }
+                  const leak = checkSecretLeak(patchResult.code);
+                  if (leak.hasLeak) {
+                    return { status: 403, body: { error: `SECURITY_VIOLATION: ${leak.reason}` } };
+                  }
+                  writeFileAtomic(resolvedPath, patchResult.code, stat.mode & 0o777);
+                  return { status: 200, ok: true };
+                });
+                if (!patchOutcome.ok) {
+                  res.statusCode = patchOutcome.status;
+                  res.end(JSON.stringify(patchOutcome.body));
                   return;
                 }
-
-                const source = fs.readFileSync(resolvedPath, 'utf-8');
-                const version = crypto.createHash('sha256').update(source).digest('hex').slice(0, 16);
-                if (!expectedVersion) {
-                  res.statusCode = 409;
-                  res.end(JSON.stringify({ error: 'expectedVersion is required for existing files', version }));
-                  return;
-                }
-                if (expectedVersion !== version) {
-                  res.statusCode = 409;
-                  res.end(JSON.stringify({ error: 'stale version: the file changed since it was read', version }));
-                  return;
-                }
-                const patchResult = patcher.applyPatch(source, patch);
-
-                if (!patchResult.success) {
-                  res.statusCode = 400;
-                  res.end(JSON.stringify({ error: patchResult.error }));
-                  return;
-                }
-
-                // Write modified file atomically, never a truncated in-place write.
-                let mode = 0o600;
-                try {
-                  mode = fs.statSync(resolvedPath).mode & 0o777;
-                } catch {}
-                const tmpPath = `${resolvedPath}.tmp-${process.pid}-${Date.now()}`;
-                fs.writeFileSync(tmpPath, patchResult.code, { encoding: 'utf-8', mode });
-                fs.renameSync(tmpPath, resolvedPath);
 
                 // Trigger Vite HMR & SSR reload
                 const mod = server.moduleGraph.getModuleById(resolvedPath);
@@ -1244,17 +1239,16 @@ export function tokensafeUi(options: TokensafeUiPluginOptions = {}): Plugin {
                 try {
                   const freshMod = await server.ssrLoadModule(resolvedPath);
                   const cid = (patch as any).componentId;
-                  for (const exp of Object.values(freshMod)) {
-                    if (typeof exp === 'function') {
-                      try {
-                        if (cid) {
-                          core.hotReloadComponent(cid, exp as any);
-                        } else {
-                          const inst = (exp as any)();
-                          if (inst && inst.id) core.hotReloadComponent(inst.id, exp as any);
-                        }
-                      } catch {}
-                    }
+                  const targetFn = (cid && freshMod?.[cid]) || freshMod?.default;
+                  if (typeof targetFn === 'function') {
+                    try {
+                      if (cid) {
+                        core.hotReloadComponent(cid, targetFn as any);
+                      } else if (targetFn.length === 0) {
+                        const inst = (targetFn as any)();
+                        if (inst && inst.id) core.hotReloadComponent(inst.id, targetFn as any);
+                      }
+                    } catch {}
                   }
                 } catch {}
 
@@ -1285,7 +1279,11 @@ export function tokensafeUi(options: TokensafeUiPluginOptions = {}): Plugin {
       server.middlewares.use('/__agent_dom/rpc', handleRpc);
 
       const writeDescriptor = () => {
-        const port = server.config?.server?.port || 5173;
+        const addr = server.httpServer?.address();
+        const port =
+          addr && typeof addr === 'object' && addr.port
+            ? addr.port
+            : server.config?.server?.port || 5173;
         const scheme = server.config?.server?.https ? 'https' : 'http';
         writeRuntimeDescriptor(rootDir, {
           name: 'tokensafe-ui',

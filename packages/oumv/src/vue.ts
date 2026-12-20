@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import * as parser from '@babel/parser';
-import { validateWorkspacePath, atomicApplySourceEdit } from '@tokensafe-ui/mcp';
+import { validateWorkspacePath, atomicApplySourceEdit, checkSecretLeak, withFileLockSync, writeFileAtomic } from '@tokensafe-ui/mcp';
 
 export interface VueComponentDefinition {
   id: string;
@@ -499,18 +499,24 @@ export function createVueAdapter(config: VueAdapterConfig = {}) {
         }
         const content = String(params.replacement ?? params.source ?? '');
         if (!content) throw new VueProtocolError(ERR_INVALID_PARAMS, 'replacement is required for mode=create');
+        const leak = checkSecretLeak(content);
+        if (leak.hasLeak) {
+          throw new VueProtocolError(ERR_SECURITY, `SECURITY_VIOLATION: ${leak.reason}`);
+        }
         validateVueSFC(content);
-        fs.mkdirSync(path.dirname(resolved), { recursive: true });
-        const tmp = resolved + '.oumv.tmp';
-        fs.writeFileSync(tmp, content, 'utf-8');
-        fs.renameSync(tmp, resolved);
-        return {
-          status: 'APPLIED' as const,
-          path: inputPath,
-          newVersion: sha256(content),
-          created: true,
-          syntaxCheck: 'passed' as const,
-        };
+        return withFileLockSync(resolved, () => {
+          if (fs.existsSync(resolved)) {
+            throw new VueProtocolError(ERR_CONFLICT, 'CONFLICT_DETECTED: file already exists; use mode=replace with its version');
+          }
+          writeFileAtomic(resolved, content, 0o644);
+          return {
+            status: 'APPLIED' as const,
+            path: inputPath,
+            newVersion: sha256(content),
+            created: true,
+            syntaxCheck: 'passed' as const,
+          };
+        });
       }
 
       if (!exists) throw new VueProtocolError(ERR_RESOURCE_NOT_FOUND, `RESOURCE_NOT_FOUND: ${inputPath} not found`, { path: inputPath });
@@ -536,9 +542,26 @@ export function createVueAdapter(config: VueAdapterConfig = {}) {
             reason: 'replacement_forbidden',
           });
         }
-        requireVersion();
-        fs.rmSync(resolved, { force: true });
-        return { status: 'APPLIED' as const, path: inputPath, deleted: true, newVersion: null };
+        return withFileLockSync(resolved, () => {
+          if (!fs.existsSync(resolved)) {
+            throw new VueProtocolError(ERR_RESOURCE_NOT_FOUND, `RESOURCE_NOT_FOUND: ${inputPath} not found`, { path: inputPath });
+          }
+          const latest = fs.readFileSync(resolved, 'utf-8');
+          const latestVersion = sha256(latest);
+          if (!params.expectedVersion) {
+            throw new VueProtocolError(ERR_VALIDATION_FAILED, 'VALIDATION_FAILED: expectedVersion is required to edit an existing file', {
+              reason: 'version_required',
+            });
+          }
+          if (String(params.expectedVersion) !== latestVersion) {
+            throw new VueProtocolError(ERR_CONFLICT, 'CONFLICT_DETECTED: version mismatch', {
+              expectedVersion: params.expectedVersion,
+              actualVersion: latestVersion,
+            });
+          }
+          fs.rmSync(resolved, { force: true });
+          return { status: 'APPLIED' as const, path: inputPath, deleted: true, newVersion: null };
+        });
       }
 
       if (mode === 'rename') {
@@ -552,14 +575,45 @@ export function createVueAdapter(config: VueAdapterConfig = {}) {
             reason: 'replacement_forbidden',
           });
         }
-        const targetPath = validateWorkspacePath(params.renameTo, projectRoot);
-        if (fs.existsSync(targetPath)) {
-          throw new VueProtocolError(ERR_CONFLICT, 'CONFLICT_DETECTED: rename target already exists');
+        let targetPath: string;
+        try {
+          targetPath = validateWorkspacePath(params.renameTo, projectRoot);
+        } catch (err: any) {
+          throw new VueProtocolError(ERR_SECURITY, err.message);
         }
-        requireVersion();
-        fs.mkdirSync(path.dirname(targetPath), { recursive: true });
-        fs.renameSync(resolved, targetPath);
-        return { status: 'APPLIED' as const, path: inputPath, newPath: params.renameTo, newVersion: currentVersion };
+        if (targetPath === resolved) {
+          throw new VueProtocolError(ERR_CONFLICT, 'CONFLICT_DETECTED: rename target equals source path');
+        }
+        const [firstLock, secondLock] = [resolved, targetPath].sort();
+        return withFileLockSync(firstLock, () =>
+          withFileLockSync(secondLock, () => {
+            if (!fs.existsSync(resolved)) {
+              throw new VueProtocolError(ERR_RESOURCE_NOT_FOUND, `RESOURCE_NOT_FOUND: ${inputPath} not found`, { path: inputPath });
+            }
+            if (!fs.statSync(resolved).isFile()) {
+              throw new VueProtocolError(ERR_VALIDATION_FAILED, 'VALIDATION_FAILED: rename source must be a regular file');
+            }
+            if (fs.existsSync(targetPath)) {
+              throw new VueProtocolError(ERR_CONFLICT, 'CONFLICT_DETECTED: rename target already exists');
+            }
+            const latest = fs.readFileSync(resolved, 'utf-8');
+            const latestVersion = sha256(latest);
+            if (!params.expectedVersion) {
+              throw new VueProtocolError(ERR_VALIDATION_FAILED, 'VALIDATION_FAILED: expectedVersion is required to edit an existing file', {
+                reason: 'version_required',
+              });
+            }
+            if (String(params.expectedVersion) !== latestVersion) {
+              throw new VueProtocolError(ERR_CONFLICT, 'CONFLICT_DETECTED: version mismatch', {
+                expectedVersion: params.expectedVersion,
+                actualVersion: latestVersion,
+              });
+            }
+            fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+            fs.renameSync(resolved, targetPath);
+            return { status: 'APPLIED' as const, path: inputPath, newPath: params.renameTo, newVersion: latestVersion };
+          })
+        );
       }
 
       let nextSource: string;

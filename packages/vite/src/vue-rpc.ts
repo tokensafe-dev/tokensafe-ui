@@ -373,62 +373,6 @@ export function validateVueSource(filePath: string, source: string): void {
   }
 }
 
-/* §12: credential names every OUMV runtime refuses, even inside the workspace. */
-const SENSITIVE_FILE = /(^|[\\/])(\.env(\..*)?|id_rsa|id_ed25519|\.npmrc|\.pypirc|credentials\.json|secrets\.ya?ml)($|[\\/])|(^|[\\/])(\.git|\.tokensafe[\\/]keys)([\\/]|$)|\.(pem|key)$/i;
-
-function realpathSegments(resolved: string, seen: Set<string> = new Set()): string {
-  const root = path.parse(resolved).root;
-  const segments = path.relative(root, resolved).split(path.sep).filter(Boolean);
-  let current = root;
-  for (let i = 0; i < segments.length; i += 1) {
-    const candidate = path.join(current, segments[i]);
-    let info: fs.Stats | undefined;
-    try {
-      info = fs.lstatSync(candidate, { throwIfNoEntry: false });
-    } catch {
-      return candidate;
-    }
-    if (!info) {
-      return path.join(candidate, ...segments.slice(i + 1));
-    }
-    if (!info.isSymbolicLink()) {
-      current = candidate;
-      continue;
-    }
-    try {
-      current = fs.realpathSync(candidate);
-    } catch (error: any) {
-      if (error?.code !== 'ENOENT') throw error;
-      if (seen.has(candidate)) {
-        throw new Error(`Security Violation: Symlink loop blocked for '${resolved}'.`);
-      }
-      seen.add(candidate);
-      const rawTarget = fs.readlinkSync(candidate);
-      const target = path.isAbsolute(rawTarget)
-        ? path.normalize(rawTarget)
-        : path.resolve(path.dirname(candidate), rawTarget);
-      current = realpathSegments(target, seen);
-    }
-  }
-  return path.resolve(current);
-}
-
-function validateProjectPath(inputPath: string, projectRoot: string): string {
-  const canonicalRoot = realpathSegments(path.resolve(projectRoot));
-  const rawTarget = path.isAbsolute(inputPath) ? path.resolve(inputPath) : path.resolve(canonicalRoot, inputPath);
-  const resolved = realpathSegments(rawTarget);
-  const rootWithSep = canonicalRoot.endsWith(path.sep) ? canonicalRoot : canonicalRoot + path.sep;
-  if (resolved !== canonicalRoot && !resolved.startsWith(rootWithSep)) {
-    throw new Error(
-      `Security Violation: Path traversal blocked. Target '${inputPath}' escapes workspace root '${projectRoot}'.`
-    );
-  }
-  if (SENSITIVE_FILE.test(resolved)) {
-    throw new Error(`SECURITY_VIOLATION: access to a credential file is blocked: '${inputPath}'.`);
-  }
-  return resolved;
-}
-
 interface Hunk {
   target: string;
   replacement: string;

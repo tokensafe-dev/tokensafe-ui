@@ -95,6 +95,9 @@ function nextTransport(endpoint: string): string {
       '&t=' + encodeURIComponent(session.token) + (suffix || '');
   };
 
+  var MAX_QUEUE = 128;
+  var heartbeatTimer = null;
+
   var sendNow = function (message) {
     try {
       var headers = { 'content-type': 'application/json' };
@@ -102,11 +105,12 @@ function nextTransport(endpoint: string): string {
         headers['x-oumv-bridge-session'] = session.sessionId;
         headers['x-oumv-bridge-token'] = session.token;
       }
+      var serialized = JSON.stringify(message);
       fetch(ENDPOINT, {
         method: 'POST',
         headers: headers,
-        body: JSON.stringify(message),
-        keepalive: true,
+        body: serialized,
+        keepalive: serialized.length <= 60000,
       });
     } catch (e) {}
   };
@@ -118,6 +122,7 @@ function nextTransport(endpoint: string): string {
   };
 
   var send = function (message) {
+    if (queue.length >= MAX_QUEUE) queue.shift();
     queue.push(message);
     if (queue.length >= 32) {
       if (flushTimer) { clearTimeout(flushTimer); flushTimer = null; }
@@ -203,7 +208,17 @@ function nextTransport(endpoint: string): string {
     handleObserveCommand = handleObserveCommandImpl;
     handleVerifyCommand = handleVerifyCommandImpl;
     register();
-    setInterval(function () { if (session) send({ kind: 'heartbeat', timestamp: Date.now() }); }, 15000);
+    if (heartbeatTimer) clearInterval(heartbeatTimer);
+    heartbeatTimer = setInterval(function () { if (session) send({ kind: 'heartbeat', timestamp: Date.now() }); }, 15000);
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      var stopBridge = function () {
+        if (heartbeatTimer) { clearInterval(heartbeatTimer); heartbeatTimer = null; }
+        if (flushTimer) { clearTimeout(flushTimer); flushTimer = null; }
+        if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+        try { if (stream) stream.close(); } catch (e) {}
+      };
+      window.addEventListener('pagehide', stopBridge, { once: true });
+    }
   };
 
   var afterRegister = function () {};
@@ -348,7 +363,8 @@ ${transport}
   var safeSerialize = function (val, depth) {
     depth = depth || 0;
     if (val === null || val === undefined) return val;
-    if (typeof val === 'string' || typeof val === 'number' || typeof val === 'boolean') return val;
+    if (typeof val === 'string') return val.length > 512 ? val.slice(0, 512) + '…' : val;
+    if (typeof val === 'number' || typeof val === 'boolean') return val;
     if (typeof val === 'function') return '[Function]';
     if (depth >= 2) return Array.isArray(val) ? '[Array(' + val.length + ')]' : '[Object]';
     if (Array.isArray(val)) return val.slice(0, 15).map(function (item) { return safeSerialize(item, depth + 1); });

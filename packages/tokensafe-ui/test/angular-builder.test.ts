@@ -10,6 +10,7 @@ function fakeRequest(method: string, url: string, body?: unknown): any {
   const req: any = new EventEmitter();
   req.method = method;
   req.url = url;
+  req.headers = method === 'POST' ? { 'content-type': 'application/json' } : {};
   req.destroy = () => {};
   if (body !== undefined) {
     setImmediate(() => {

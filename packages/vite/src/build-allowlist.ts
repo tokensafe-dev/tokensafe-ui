@@ -17,7 +17,8 @@ export function repoBuildPolicyAllowed(): boolean {
 }
 
 function userPolicyPath(): string {
-  const home = process.env.TOKENSAFE_HOME || path.join(os.homedir(), '.tokensafe');
+  const configured = String(process.env.TOKENSAFE_HOME ?? '').trim();
+  const home = configured ? path.resolve(configured) : path.join(os.homedir(), '.tokensafe');
   return path.join(home, 'oumv.json');
 }
 
