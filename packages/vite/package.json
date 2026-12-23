@@ -24,7 +24,7 @@
     "@tokensafe-ui/oumv": "workspace:*",
     "@tokensafe-ui/mcp": "workspace:*",
     "@tokensafe-ui/patcher": "workspace:*",
-    "tokensafe-oumv": "^1.20.1",
+    "tokensafe-oumv": "^1.21.0",
     "@babel/generator": "^7.26.5",
     "@babel/parser": "^7.26.5",
     "@babel/traverse": "^7.26.5",
