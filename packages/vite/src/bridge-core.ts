@@ -575,19 +575,92 @@ ${options.extraFunctions || ''}
       }
       return s.slice(0, 512);
     };
+    var makeHex = function (len) {
+      var out = '';
+      for (var i = 0; i < len; i++) out += Math.floor(Math.random() * 16).toString(16);
+      return out;
+    };
+    var makeTraceparent = function () {
+      return '00-' + makeHex(32) + '-' + makeHex(16) + '-01';
+    };
+    var extractTraceparent = function (initObj, inputObj) {
+      try {
+        var hdrs = (initObj && initObj.headers) || (inputObj && inputObj.headers);
+        if (!hdrs) return null;
+        if (typeof hdrs.get === 'function') return hdrs.get('traceparent') || null;
+        if (typeof hdrs === 'object') {
+          for (var k in hdrs) {
+            if (Object.prototype.hasOwnProperty.call(hdrs, k) && k.toLowerCase() === 'traceparent') return String(hdrs[k]);
+          }
+        }
+      } catch (e) {}
+      return null;
+    };
+    var isSameOriginUrl = function (rawUrl) {
+      try {
+        if (!rawUrl || rawUrl.charAt(0) === '/') return true;
+        var parsed = new URL(rawUrl, window.location.href);
+        return parsed.origin === window.location.origin;
+      } catch (e) {
+        return false;
+      }
+    };
     window.fetch = function (input, init) {
       var url = typeof input === 'string' ? input : (input && input.url) || '';
       if (shouldSkipUrl(url)) return origFetch(input, init);
       var method = ((init && init.method) || (input && input.method) || 'GET').toUpperCase();
+      var tp = extractTraceparent(init, input);
+      if (!tp && isSameOriginUrl(url)) {
+        tp = makeTraceparent();
+        try {
+          var nextInit = init ? Object.assign({}, init) : {};
+          var h = new Headers(nextInit.headers || (input && input.headers) || undefined);
+          if (!h.has('traceparent')) h.set('traceparent', tp);
+          nextInit.headers = h;
+          init = nextInit;
+        } catch (e) {}
+      }
       var t0 = performance.now();
       return origFetch(input, init).then(function (resp) {
-        pushTrace({ type: 'fetch', method: method, url: traceUrl(url), status: resp.status, ok: resp.ok, durationMs: Number((performance.now() - t0).toFixed(2)), route: window.location.pathname || '/', timestamp: Date.now() });
+        var entry = { type: 'fetch', method: method, url: traceUrl(url), status: resp.status, ok: resp.ok, durationMs: Number((performance.now() - t0).toFixed(2)), route: window.location.pathname || '/', timestamp: Date.now() };
+        if (tp) entry.traceparent = tp;
+        pushTrace(entry);
         return resp;
       }, function (err) {
-        pushTrace({ type: 'fetch', method: method, url: traceUrl(url), status: 0, ok: false, error: err && err.message ? err.message : String(err), durationMs: Number((performance.now() - t0).toFixed(2)), route: window.location.pathname || '/', timestamp: Date.now() });
+        var entry = { type: 'fetch', method: method, url: traceUrl(url), status: 0, ok: false, error: err && err.message ? err.message : String(err), durationMs: Number((performance.now() - t0).toFixed(2)), route: window.location.pathname || '/', timestamp: Date.now() };
+        if (tp) entry.traceparent = tp;
+        pushTrace(entry);
         throw err;
       });
     };
+    // TS-INT-05: Instrument XMLHttpRequest alongside fetch for runtime edge confirmation.
+    if (typeof window.XMLHttpRequest === 'function' && window.XMLHttpRequest.prototype) {
+      var origXhrOpen = window.XMLHttpRequest.prototype.open;
+      var origXhrSend = window.XMLHttpRequest.prototype.send;
+      window.XMLHttpRequest.prototype.open = function (method, url) {
+        try {
+          this.__oumvMeta = { method: String(method || 'GET').toUpperCase(), url: String(url || '') };
+        } catch (e) {}
+        return origXhrOpen.apply(this, arguments);
+      };
+      window.XMLHttpRequest.prototype.send = function () {
+        var xhr = this;
+        var meta = xhr.__oumvMeta;
+        if (meta && !shouldSkipUrl(meta.url)) {
+          var t0 = performance.now();
+          var tp = isSameOriginUrl(meta.url) ? makeTraceparent() : null;
+          if (tp && typeof xhr.setRequestHeader === 'function') {
+            try { xhr.setRequestHeader('traceparent', tp); } catch (e) {}
+          }
+          xhr.addEventListener('loadend', function () {
+            var entry = { type: 'xhr', method: meta.method, url: traceUrl(meta.url), status: xhr.status || 0, ok: xhr.status >= 200 && xhr.status < 400, durationMs: Number((performance.now() - t0).toFixed(2)), route: window.location.pathname || '/', timestamp: Date.now() };
+            if (tp) entry.traceparent = tp;
+            pushTrace(entry);
+          });
+        }
+        return origXhrSend.apply(this, arguments);
+      };
+    }
   }
 
   window.addEventListener('error', function (ev) {
