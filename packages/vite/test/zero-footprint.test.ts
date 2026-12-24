@@ -7,6 +7,7 @@ import {
   getGlobalContractsPath,
   getGlobalRuntimeDescriptorPath,
   isTokensafeIgnoredInRepo,
+  resolveProjectVite,
   startZeroFootprintViteServer,
   tokensafeReact,
   tokensafeUi,
@@ -225,5 +226,23 @@ describe('@tokensafe-ui/vite Zero-Footprint Vite+React Mode', () => {
 
     (p2.configureServer as Function)(fakeServer);
     expect(middlewareCount).toBe(countAfterFirst);
+  });
+
+  it('reports broken node_modules/vite symlink with package-manager hint from parent lockfile', async () => {
+    const appDir = path.join(tmpRepo, 'apps', 'web');
+    fs.mkdirSync(path.join(appDir, 'node_modules'), { recursive: true });
+    fs.writeFileSync(path.join(appDir, 'package.json'), JSON.stringify({ name: 'web' }), 'utf-8');
+    fs.symlinkSync(path.join(tmpRepo, 'missing-vite-target'), path.join(appDir, 'node_modules', 'vite'));
+    fs.writeFileSync(path.join(tmpRepo, 'bun.lock'), '', 'utf-8');
+
+    await expect(resolveProjectVite(appDir)).rejects.toThrow(
+      new RegExp(`broken symlink.*bun install.*${tmpRepo.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`)
+    );
+
+    fs.rmSync(path.join(tmpRepo, 'bun.lock'));
+    fs.writeFileSync(path.join(tmpRepo, 'pnpm-lock.yaml'), 'lockfileVersion: 9.0\n', 'utf-8');
+    await expect(resolveProjectVite(appDir)).rejects.toThrow(
+      new RegExp(`broken symlink.*pnpm install.*${tmpRepo.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`)
+    );
   });
 });

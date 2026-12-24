@@ -316,16 +316,55 @@ function isMutateDisabled(rootDir: string): boolean {
   return false;
 }
 
+const STATIC_SKIP_DIRS = new Set([
+  'node_modules',
+  'dist',
+  'build',
+  'public',
+  'coverage',
+  'backups',
+  'graphify-out',
+  '.claude',
+  '.worktrees',
+  '.bun-cache',
+]);
+
+function isExcludedStaticPath(relPath: string): boolean {
+  const segments = relPath.replace(/\\/g, '/').replace(/^\.\//, '').split('/');
+  return segments.some((seg) => seg !== '' && seg !== '.' && (seg.startsWith('.') || STATIC_SKIP_DIRS.has(seg)));
+}
+
+function isMinifiedJsFile(filePath: string, source?: string): boolean {
+  if (/\.min\.(m|c)?js$/i.test(filePath)) return true;
+  if (source !== undefined) {
+    if (source.length > 4096) {
+      const lines = source.split('\n').length || 1;
+      return source.length / lines > 400;
+    }
+    return false;
+  }
+  try {
+    const stat = fs.statSync(filePath);
+    if (stat.size <= 4096) return false;
+    const content = fs.readFileSync(filePath, 'utf-8');
+    const lines = content.split('\n').length || 1;
+    return content.length / lines > 400;
+  } catch {
+    return false;
+  }
+}
+
 function collectSourceFiles(dir: string, out: string[] = []): string[] {
   if (!fs.existsSync(dir)) return out;
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-    if (entry.name.startsWith('.') || entry.name === 'node_modules' || entry.name === 'dist') {
+    if (entry.name.startsWith('.') || STATIC_SKIP_DIRS.has(entry.name)) {
       continue;
     }
     const full = path.join(dir, entry.name);
     if (entry.isDirectory()) {
       collectSourceFiles(full, out);
     } else if (entry.isFile() && /\.(tsx|jsx|ts|js)$/.test(entry.name)) {
+      if (isMinifiedJsFile(full)) continue;
       out.push(full);
     }
   }
@@ -469,9 +508,22 @@ export function createReactOumvController(options: ReactRpcOptions) {
   // `../../..` into `path`/`backupPath`: the jail realpaths the file, not the root.
   const rootDir = getCanonicalWorkspaceRoot(options.rootDir);
   const { server } = options;
-  // §4.1: a watcher event is the precise invalidation for the digest cache; the
-  // 500 ms TTL only covers events the watcher missed.
-  server?.watcher?.on?.('all', () => invalidateWorkspaceDigest(rootDir));
+  const STATIC_SCAN_CACHE_TTL_MS = 5000;
+  const staticScanCache = new Map<string, { at: number; result: StaticDiscoveryResult }>();
+  const invalidateStaticScanCache = (dir?: string): void => {
+    if (dir) staticScanCache.delete(dir);
+    else staticScanCache.clear();
+  };
+  // §4.1: a watcher event is the precise invalidation for the digest and static
+  // scan caches; TTLs only cover events the watcher missed.
+  const onWatcherChange = () => {
+    invalidateWorkspaceDigest(rootDir);
+    invalidateStaticScanCache(rootDir);
+  };
+  server?.watcher?.on?.('all', onWatcherChange);
+  server?.watcher?.on?.('change', onWatcherChange);
+  server?.watcher?.on?.('add', onWatcherChange);
+  server?.watcher?.on?.('unlink', onWatcherChange);
   const channel: BridgeChannel | undefined =
     options.channel ?? (server ? serverWsChannel(server) : undefined);
   const readOnly = options.readOnly === true;
@@ -483,7 +535,30 @@ export function createReactOumvController(options: ReactRpcOptions) {
   const runtimeVersion = readFrameworkVersion(rootDir, profile);
   // Angular components are classes, not JSX functions: its profile supplies a
   // `@Component` scanner. React and Solid keep the shared TSX scanner.
-  const scanStatic = profile.staticIndex ?? scanProjectStaticResources;
+  // Keep custom profile.staticIndex stubs uncached in case tests mutate them between calls.
+  const shouldCacheStaticScan = !profile.staticIndex;
+  const rawScanStatic = profile.staticIndex ?? scanProjectStaticResources;
+  const scanStatic = (dir: string): StaticDiscoveryResult => {
+    if (!shouldCacheStaticScan) {
+      return rawScanStatic(dir);
+    }
+    const cached = staticScanCache.get(dir);
+    if (cached && Date.now() - cached.at < STATIC_SCAN_CACHE_TTL_MS) {
+      return cached.result;
+    }
+    const raw = rawScanStatic(dir);
+    const result: StaticDiscoveryResult = {
+      components: raw.components.filter(
+        (c) => !isExcludedStaticPath(c.filePath) && !/\.min\.(m|c)?js$/i.test(c.filePath)
+      ),
+      routes: raw.routes.filter(
+        (r) => !isExcludedStaticPath(r.filePath) && !/\.min\.(m|c)?js$/i.test(r.filePath)
+      ),
+      totalScannedFiles: raw.totalScannedFiles,
+    };
+    staticScanCache.set(dir, { at: Date.now(), result });
+    return result;
+  };
   /** Profile-aware symbol slicing (JSX by default, SFC for Vue). */
   const extractSymbol = (source: string, symbol: string) =>
     profile.extractSymbol?.(source, symbol) ?? extractSymbolRange(source, symbol);
@@ -969,8 +1044,9 @@ function rememberIdempotentResult(scope: string, payload: Record<string, unknown
 
 /** §4.1 result versioning: skip-list for the workspace inventory walk. */
 const DIGEST_SKIP_DIRS = new Set([
-  'node_modules', 'dist', 'build', '.git', '.tokensafe', '.oumv', 'coverage', '.next',
-  '.cache', '.turbo', '.output',
+  'node_modules', 'dist', 'build', 'public', 'backups', 'graphify-out',
+  '.git', '.tokensafe', '.oumv', '.claude', '.worktrees', '.bun-cache',
+  'coverage', '.next', '.cache', '.turbo', '.output',
 ]);
 
   function globToRegExp(pattern: string): RegExp {
@@ -1067,6 +1143,18 @@ function digestIgnoredPatterns(rootDir: string): { names: Set<string>; globs: Re
       // `data`, never folded into it (the freshness token must be addressable).
       const { level, format, data, tokenEstimate, evidence, workspaceVersion, unchanged, ...rest } =
         result as Record<string, any>;
+      const mergedData: Record<string, any> = {
+        ...(data && typeof data === 'object' ? data : {}),
+        ...rest,
+      };
+      // Avoid embedding a duplicate JSON string inside data.payload when format === 'json'.
+      if (format === 'json') {
+        delete mergedData.payload;
+      }
+      const hasData = Object.keys(mergedData).length > 0;
+      const computedTokenEstimate = hasData
+        ? Math.ceil(JSON.stringify(mergedData).length / 4)
+        : tokenEstimate;
       return {
         ...out,
         body: {
@@ -1078,12 +1166,10 @@ function digestIgnoredPatterns(rootDir: string): { names: Set<string>; globs: Re
             // additionalProperties restriction there), so browser/static metadata
             // lives there instead of beside the envelope.
             // An empty payload is omitted: the §4.1 short envelope carries no data.
-            ...(Object.keys({ ...(data && typeof data === 'object' ? data : {}), ...rest }).length
-              ? { data: { ...(data && typeof data === 'object' ? data : {}), ...rest } }
-              : {}),
+            ...(hasData ? { data: mergedData } : {}),
             // `payload` is the deprecated §4.6 alias for `data`; emitting both
             // doubled every observation without adding information.
-            ...(tokenEstimate !== undefined ? { tokenEstimate } : {}),
+            ...(computedTokenEstimate !== undefined ? { tokenEstimate: computedTokenEstimate } : {}),
             ...(evidence ? { evidence } : {}),
             ...(workspaceVersion !== undefined ? { workspaceVersion } : {}),
             ...(unchanged !== undefined ? { unchanged } : {}),
@@ -1340,8 +1426,35 @@ function digestIgnoredPatterns(rootDir: string): { names: Set<string>; globs: Re
         const defaultFormat = level === 'L0' || level === 'L1' ? 'yaml' : 'json';
         const format = String(params?.format || defaultFormat).toLowerCase() as 'yaml' | 'json' | 'sexp';
         const target = String(params?.componentId || params?.target || '').trim();
+        const rawPathParam = typeof params?.path === 'string' ? params.path.trim() : '';
+        const normalizeRel = (p: string) =>
+          path.posix.normalize(p.replace(/\\/g, '/')).replace(/^\.\//, '');
+        const normalizePathFilter = (raw: string): string => {
+          const trimmed = raw.trim();
+          if (!trimmed) return '';
+          const norm = (p: string) => p.replace(/\\/g, '/');
+          if (path.isAbsolute(trimmed)) {
+            const abs = norm(path.resolve(trimmed));
+            const realAbs = norm(realWorkspaceRoot(trimmed));
+            const rootNorm = norm(path.resolve(rootDir));
+            const realRootNorm = norm(realWorkspaceRoot(rootDir));
+            for (const [candidate, base] of [
+              [abs, rootNorm],
+              [abs, realRootNorm],
+              [realAbs, rootNorm],
+              [realAbs, realRootNorm],
+            ] as const) {
+              if (candidate === base || candidate.startsWith(base + '/')) {
+                return normalizeRel(path.relative(base, candidate));
+              }
+            }
+            return normalizeRel(abs);
+          }
+          return normalizeRel(trimmed);
+        };
+        const pathFilter = rawPathParam ? normalizePathFilter(rawPathParam) : '';
         const rawLimit = Number(params?.limit);
-        const hasFilter = target.length > 0;
+        const hasFilter = target.length > 0 || pathFilter.length > 0;
         const itemLimit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(rawLimit, 100) : hasFilter ? 50 : 25;
         const staticLimit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(rawLimit, 100) : hasFilter ? 50 : 15;
         const now = Date.now();
@@ -1408,38 +1521,81 @@ function digestIgnoredPatterns(rootDir: string): { names: Set<string>; globs: Re
           const payloadStr =
             format === 'yaml'
               ? `level: L0\nframework: ${profile.framework}\nbrowserConnected: ${pulse.browserConnected}\nroute: ${pulse.route}\nmounted: [${(pulse.mounted || []).join(', ')}]\nelements: ${pulse.elements}\nerrors: ${pulse.errors}\nstaticComponents: ${pulse.staticComponentsCount}\n`
-              : JSON.stringify(pulse);
+              : undefined;
 
           return observeRespond({
             ...pulse,
             format,
-            payload: payloadStr,
-            tokenEstimate: Math.ceil(payloadStr.length / 4),
+            ...(payloadStr !== undefined ? { payload: payloadStr } : {}),
             timestamp: now,
-            data: pulse,
+            // Preserve result.data.evidence for existing Solid/L0 consumers without duplicating all pulse fields.
+            data: { evidence: pulse.evidence },
           });
         }
 
         if (level === 'L1') {
-          const staticPage = pageSlice(staticRes.components, params?.limit, params?.cursor);
           const filterLower = target.toLowerCase();
-          const allMatchingStatic = staticRes.components.filter(
-            (c) =>
+          const pathFilterLower = pathFilter.toLowerCase();
+          const allMatchingStatic = staticRes.components.filter((c) => {
+            const relNorm = normalizeRel(c.filePath);
+            if (pathFilter) {
+              const exactPathMatch = relNorm === pathFilter || relNorm.toLowerCase() === pathFilterLower;
+              if (!exactPathMatch) return false;
+              return (
+                !filterLower ||
+                c.name.toLowerCase().includes(filterLower) ||
+                relNorm.toLowerCase().includes(filterLower)
+              );
+            }
+            return (
               !filterLower ||
               c.name.toLowerCase().includes(filterLower) ||
-              c.filePath.toLowerCase().includes(filterLower)
-          );
+              relNorm.toLowerCase().includes(filterLower)
+            );
+          });
+          const staticPage = pageSlice(allMatchingStatic, params?.limit, params?.cursor);
           const staticComponents = allMatchingStatic.slice(0, staticLimit);
+          const matchingRoutes = pathFilter
+            ? staticRes.routes.filter((r) => {
+                const relNorm = normalizeRel(r.filePath);
+                return relNorm === pathFilter || relNorm.toLowerCase() === pathFilterLower;
+              })
+            : staticRes.routes;
+          const allMounted = snap
+            ? snap.mountedComponents.filter((c) => {
+                if (pathFilter) {
+                  if (!c.source?.fileName) return false;
+                  const srcNorm = normalizePathFilter(c.source.fileName);
+                  if (srcNorm !== pathFilter && srcNorm.toLowerCase() !== pathFilterLower) return false;
+                }
+                return !filterLower || c.name.toLowerCase().includes(filterLower);
+              })
+            : [];
+          const matchingMountedNames = new Set(allMounted.map((c) => c.name));
+          const allElements = snap
+            ? snap.interactiveSurface.filter((el) => {
+                if (pathFilter && !matchingMountedNames.has(el.component || '')) return false;
+                return (
+                  !filterLower ||
+                  el.id.toLowerCase().includes(filterLower) ||
+                  (el.label || '').toLowerCase().includes(filterLower) ||
+                  (el.component || '').toLowerCase().includes(filterLower)
+                );
+              })
+            : [];
           // §4.1 unified L1 items: one paginated list whether the framework calls
           // them components, elements or static matches (Vue/Solid parity).
+          // Deduplicate static entries already represented as mounted components so
+          // total agrees with deduplicated ResourceCollection counts.
+          const mountedIds = new Set(allMounted.map((c) => c.id));
           const surfaceItems = [
-            ...(snap?.mountedComponents ?? []).map((c) => ({
+            ...allMounted.map((c) => ({
               kind: 'mounted',
               id: c.id,
               name: c.name,
               ...(c.propsKeys?.length ? { props: c.propsKeys } : {}),
             })),
-            ...(snap?.interactiveSurface ?? []).map((el) => ({
+            ...allElements.map((el) => ({
               kind: 'element',
               id: el.id,
               tag: el.tag,
@@ -1447,7 +1603,9 @@ function digestIgnoredPatterns(rootDir: string): { names: Set<string>; globs: Re
               ...(el.label ? { label: el.label } : {}),
               ...(el.action ? { action: el.action } : {}),
             })),
-            ...allMatchingStatic.map((c) => ({ kind: 'static', id: c.id, name: c.name, filePath: c.filePath })),
+            ...allMatchingStatic
+              .filter((c) => !mountedIds.has(c.id))
+              .map((c) => ({ kind: 'static', id: c.id, name: c.name, filePath: c.filePath })),
           ];
           const itemsPage = pageSlice(surfaceItems, params?.limit, params?.cursor);
           const staticByName = new Map(staticRes.components.map((c) => [c.name, c]));
@@ -1456,17 +1614,7 @@ function digestIgnoredPatterns(rootDir: string): { names: Set<string>; globs: Re
           const seenResourceIds = new Set<string>();
 
           if (snap) {
-            const allElements = snap.interactiveSurface.filter(
-              (el) =>
-                !filterLower ||
-                el.id.toLowerCase().includes(filterLower) ||
-                (el.label || '').toLowerCase().includes(filterLower) ||
-                (el.component || '').toLowerCase().includes(filterLower)
-            );
             const elements = allElements.slice(0, itemLimit);
-            const allMounted = snap.mountedComponents.filter(
-              (c) => !filterLower || c.name.toLowerCase().includes(filterLower)
-            );
             const mounted = allMounted.slice(0, itemLimit);
 
             for (const comp of mounted) {
@@ -1545,38 +1693,36 @@ function digestIgnoredPatterns(rootDir: string): { names: Set<string>; globs: Re
             }
 
             const provenanceSummary = summarizeProvenance(resources);
+            const totalSurfaceItems = surfaceItems.length;
             const collection: OumvResourceCollection = {
               resources,
-              total: resources.length,
+              total: totalSurfaceItems,
               provenanceSummary,
             };
 
-            const yamlLines = [
-              `view: ${snap.route}`,
-              `framework: ${profile.framework}`,
-              `mountedComponents: [${mounted.map((c) => c.name).join(', ')}]`,
-              `totals: { mounted: ${allMounted.length}, interactive: ${allElements.length}, staticComponents: ${allMatchingStatic.length} }`,
-              `elements:`,
-              ...elements.map(
-                (e) =>
-                  `  - ${e.id} [role: ${e.role}${e.label ? `, label: ${JSON.stringify(e.label)}` : ''}${e.component ? `, component: ${e.component}` : ''}${e.disabled ? ', disabled: true' : ''}]`
-              ),
-            ];
-            if (allElements.length > elements.length) {
-              yamlLines.push(`  # +${allElements.length - elements.length} more (pass target="..." or limit=${allElements.length} to inspect)`);
-            }
-
             if (format === 'yaml') {
+              const yamlLines = [
+                `view: ${snap.route}`,
+                `framework: ${profile.framework}`,
+                `mountedComponents: [${mounted.map((c) => c.name).join(', ')}]`,
+                `totals: { mounted: ${allMounted.length}, interactive: ${allElements.length}, staticComponents: ${allMatchingStatic.length} }`,
+                `elements:`,
+                ...elements.map(
+                  (e) =>
+                    `  - ${e.id} [role: ${e.role}${e.label ? `, label: ${JSON.stringify(e.label)}` : ''}${e.component ? `, component: ${e.component}` : ''}${e.disabled ? ', disabled: true' : ''}]`
+                ),
+              ];
+              if (allElements.length > elements.length) {
+                yamlLines.push(`  # +${allElements.length - elements.length} more (pass target="..." or limit=${allElements.length} to inspect)`);
+              }
               const yamlPayload = yamlLines.join('\n');
               return observeRespond({
                 level: 'L1',
                 format: 'yaml',
                 payload: yamlPayload,
-                tokenEstimate: Math.ceil(yamlPayload.length / 4),
                 timestamp: now,
                 framework: profile.framework,
                 browserConnected: true,
-                route: snap.route,
                 // Spec §4.1 L1: interactive elements are the frontend surface.
                 elements: elements.map((e) => ({
                   id: e.id,
@@ -1585,8 +1731,6 @@ function digestIgnoredPatterns(rootDir: string): { names: Set<string>; globs: Re
                   ...(e.label ? { label: e.label } : {}),
                   ...(e.action ? { action: e.action } : {}),
                 })),
-                total: collection.total,
-                provenanceSummary: collection.provenanceSummary,
                 components: mounted.slice(0, 15).map((c) => ({ id: c.id, name: c.name })),
                 data: {
                   route: snap.route,
@@ -1598,7 +1742,9 @@ function digestIgnoredPatterns(rootDir: string): { names: Set<string>; globs: Re
                     : staticPage.hasMore !== undefined
                       ? { hasMore: staticPage.hasMore }
                       : {}),
-                  ...(staticPage.nextCursor ? { nextCursor: staticPage.nextCursor } : {}),
+                  ...(itemsPage.nextCursor || staticPage.nextCursor
+                    ? { nextCursor: itemsPage.nextCursor ?? staticPage.nextCursor }
+                    : {}),
                 },
                 evidence: {
                   provenance: 'runtime',
@@ -1608,19 +1754,13 @@ function digestIgnoredPatterns(rootDir: string): { names: Set<string>; globs: Re
               });
             }
 
-            const jsonPayload = JSON.stringify(collection);
             return observeRespond({
               level: 'L1',
               format,
-              payload: jsonPayload,
-              tokenEstimate: Math.ceil(jsonPayload.length / 4),
               timestamp: now,
               framework: profile.framework,
               browserConnected: true,
-              route: snap.route,
               resources: collection.resources,
-              total: collection.total,
-              provenanceSummary: collection.provenanceSummary,
               data: {
                 total: collection.total,
                 provenanceSummary: collection.provenanceSummary,
@@ -1631,7 +1771,9 @@ function digestIgnoredPatterns(rootDir: string): { names: Set<string>; globs: Re
                   : staticPage.hasMore !== undefined
                     ? { hasMore: staticPage.hasMore }
                     : {}),
-                ...(staticPage.nextCursor ? { nextCursor: staticPage.nextCursor } : {}),
+                ...(itemsPage.nextCursor || staticPage.nextCursor
+                  ? { nextCursor: itemsPage.nextCursor ?? staticPage.nextCursor }
+                  : {}),
               },
               components: mounted,
               elements,
@@ -1668,7 +1810,7 @@ function digestIgnoredPatterns(rootDir: string): { names: Set<string>; globs: Re
               });
             }
           }
-          for (const sr of staticRes.routes.slice(0, itemLimit)) {
+          for (const sr of matchingRoutes.slice(0, itemLimit)) {
             if (!seenResourceIds.has(sr.id)) {
               seenResourceIds.add(sr.id);
               resources.push({
@@ -1688,46 +1830,44 @@ function digestIgnoredPatterns(rootDir: string): { names: Set<string>; globs: Re
           }
 
           const provenanceSummary = summarizeProvenance(resources);
+          // §4.1 unified static L1 items (paged like the browser surface).
+          const staticItems = allMatchingStatic.map((c) => ({
+            kind: 'static',
+            id: c.id,
+            name: c.name,
+            filePath: c.filePath,
+          }));
+          const staticItemsPage = pageSlice(staticItems, params?.limit, params?.cursor);
           const collection: OumvResourceCollection = {
             resources,
-            total: resources.length,
+            total: staticItems.length,
             provenanceSummary,
           };
-          // §4.1 unified static L1 items (paged like the browser surface).
-          const staticItemsPage = pageSlice(
-            allMatchingStatic.map((c) => ({ kind: 'static', id: c.id, name: c.name, filePath: c.filePath })),
-            params?.limit,
-            params?.cursor
-          );
-
-          const offlineYamlLines = [
-            `view: offline-static`,
-            `framework: ${profile.framework}`,
-            `totals: { staticComponents: ${allMatchingStatic.length}, routes: ${staticRes.routes.length} }`,
-            `resources:`,
-            ...resources.map(
-              (r) =>
-                `  - ${r.id} [${r.type}${r.sourceLocation ? `, file: ${r.sourceLocation.filePath}` : ''}]`
-            ),
-          ];
-          if (allMatchingStatic.length > staticComponents.length) {
-            offlineYamlLines.push(`  # +${allMatchingStatic.length - staticComponents.length} more static components (pass target="..." to filter)`);
-          }
 
           if (format === 'yaml') {
+            const offlineYamlLines = [
+              `view: offline-static`,
+              `framework: ${profile.framework}`,
+              `totals: { staticComponents: ${allMatchingStatic.length}, routes: ${matchingRoutes.length} }`,
+              `resources:`,
+              ...resources.map(
+                (r) =>
+                  `  - ${r.id} [${r.type}${r.sourceLocation ? `, file: ${r.sourceLocation.filePath}` : ''}]`
+              ),
+            ];
+            if (allMatchingStatic.length > staticComponents.length) {
+              offlineYamlLines.push(`  # +${allMatchingStatic.length - staticComponents.length} more static components (pass target="..." to filter)`);
+            }
             const yamlPayload = offlineYamlLines.join('\n');
             return observeRespond({
               level: 'L1',
               format: 'yaml',
               payload: yamlPayload,
-              tokenEstimate: Math.ceil(yamlPayload.length / 4),
               timestamp: now,
               framework: profile.framework,
               browserConnected: false,
               // No tab, no interactive surface: an empty list plus the note below.
               elements: [],
-              total: collection.total,
-              provenanceSummary: collection.provenanceSummary,
               components: (staticPage.hasMore !== undefined ? staticPage.page : staticComponents)
                 .slice(0, 15)
                 .map((c) => ({ id: c.id, name: c.name })),
@@ -1747,19 +1887,14 @@ function digestIgnoredPatterns(rootDir: string): { names: Set<string>; globs: Re
             });
           }
 
-          const jsonPayload = JSON.stringify(collection);
           return observeRespond({
             level: 'L1',
             format,
-            payload: jsonPayload,
-            tokenEstimate: Math.ceil(jsonPayload.length / 4),
             timestamp: now,
             framework: profile.framework,
             browserConnected: false,
             elements: [],
             resources: collection.resources,
-            total: collection.total,
-            provenanceSummary: collection.provenanceSummary,
             data: {
               total: collection.total,
               provenanceSummary: collection.provenanceSummary,
@@ -1768,7 +1903,7 @@ function digestIgnoredPatterns(rootDir: string): { names: Set<string>; globs: Re
               ...(staticItemsPage.nextCursor ? { nextCursor: staticItemsPage.nextCursor } : {}),
             },
             components: staticPage.hasMore !== undefined ? staticPage.page : staticComponents,
-            routes: staticRes.routes,
+            routes: matchingRoutes,
             contractsCount: contracts.length,
             note: `No browser tab connected yet — returning static AST ${profile.displayName} component surface.`,
             evidence: {
@@ -1808,16 +1943,14 @@ function digestIgnoredPatterns(rootDir: string): { names: Set<string>; globs: Re
           const payloadStr =
             format === 'yaml'
               ? `level: L2\ntarget: ${l2Data.target}\nstaticMatches: ${l2Data.staticMatches.length}\ncontracts: ${matchingContracts.length}\n`
-              : JSON.stringify(l2Data);
+              : undefined;
 
           return observeRespond({
             level: 'L2',
             format,
-            payload: payloadStr,
-            tokenEstimate: Math.ceil(payloadStr.length / 4),
+            ...(payloadStr !== undefined ? { payload: payloadStr } : {}),
             timestamp: now,
             framework: profile.framework,
-            data: l2Data,
             ...l2Data,
           });
         }
@@ -1883,15 +2016,13 @@ function digestIgnoredPatterns(rootDir: string): { names: Set<string>; globs: Re
           const payloadStr =
             format === 'yaml'
               ? `// file: ${l3Data.filePath}\n// version: ${version}\n${numberedSource}`
-              : JSON.stringify(l3Data);
+              : undefined;
 
           return observeRespond({
             level: 'L3',
             format,
-            payload: payloadStr,
-            tokenEstimate: Math.ceil(payloadStr.length / 4),
+            ...(payloadStr !== undefined ? { payload: payloadStr } : {}),
             timestamp: now,
-            data: l3Data,
             ...l3Data,
           });
         }
@@ -1914,16 +2045,17 @@ function digestIgnoredPatterns(rootDir: string): { names: Set<string>; globs: Re
             confidence: (isBrowserConnected() ? 'confirmed' : 'unknown') as OumvEvidenceConfidence,
           },
         };
-        const l4Payload = JSON.stringify(l4Data.traces);
+        const l4Payload =
+          format === 'yaml'
+            ? `level: L4\nbrowserConnected: ${l4Data.browserConnected}\ntraces: ${l4Data.traces.length}\nerrors: ${l4Data.errors.length}\ndiagnostics: ${l4Data.diagnostics.length}\n`
+            : undefined;
 
         return observeRespond({
           level: 'L4',
           format,
-          payload: l4Payload,
-          tokenEstimate: Math.ceil(l4Payload.length / 4),
+          ...(l4Payload !== undefined ? { payload: l4Payload } : {}),
           timestamp: now,
           framework: profile.framework,
-          data: l4Data,
           ...l4Data,
         });
       }
@@ -2535,6 +2667,7 @@ function digestIgnoredPatterns(rootDir: string): { names: Set<string>; globs: Re
           // Our own write must not wait for the watcher event: the next observe
           // has to see the post-edit inventory (revision v1.32 certification).
           invalidateWorkspaceDigest(rootDir);
+          invalidateStaticScanCache(rootDir);
           return rpcSuccess(id, payload);
         };
 

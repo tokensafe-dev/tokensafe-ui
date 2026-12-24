@@ -26,8 +26,40 @@ export interface ZeroFootprintViteOptions {
   log?: boolean;
 }
 
+function detectInstallHint(absRoot: string): { installCmd: string; workspaceRoot: string } {
+  let dir = absRoot;
+  for (let i = 0; i <= 3; i++) {
+    if (fs.existsSync(path.join(dir, 'bun.lock')) || fs.existsSync(path.join(dir, 'bun.lockb'))) {
+      return { installCmd: 'bun install', workspaceRoot: dir };
+    }
+    if (fs.existsSync(path.join(dir, 'pnpm-lock.yaml'))) {
+      return { installCmd: 'pnpm install', workspaceRoot: dir };
+    }
+    const parent = path.dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return { installCmd: 'npm install', workspaceRoot: absRoot };
+}
+
+function isBrokenSymlink(filePath: string): boolean {
+  try {
+    fs.lstatSync(filePath);
+    return !fs.existsSync(filePath);
+  } catch {
+    return false;
+  }
+}
+
 export async function resolveProjectVite(rootDir: string): Promise<typeof import('vite')> {
   const absRoot = path.resolve(rootDir);
+  const viteNodeModule = path.join(absRoot, 'node_modules', 'vite');
+  if (isBrokenSymlink(viteNodeModule)) {
+    const { installCmd, workspaceRoot } = detectInstallHint(absRoot);
+    throw new Error(
+      `node_modules/vite is a broken symlink in ${absRoot} — run \`${installCmd}\` in ${workspaceRoot} to restore dependencies.`
+    );
+  }
   const anchorPkg = path.join(absRoot, 'package.json');
   try {
     if (fs.existsSync(anchorPkg)) {
@@ -41,8 +73,9 @@ export async function resolveProjectVite(rootDir: string): Promise<typeof import
   } catch {
     // A global install has no Vite of its own, and a non-frontend directory has
     // none to borrow: say that instead of leaking ERR_MODULE_NOT_FOUND.
+    const { installCmd, workspaceRoot } = detectInstallHint(absRoot);
     throw new Error(
-      `vite is not installed in ${absRoot} — \`tokensafe dev\` runs the app's own Vite dev server, so install the app's dependencies first (npm install) or point it at a Vite project.`
+      `vite is not installed in ${absRoot} — \`tokensafe dev\` runs the app's own Vite dev server, so install the app's dependencies first (\`${installCmd}\` in ${workspaceRoot}) or point it at a Vite project.`
     );
   }
 }

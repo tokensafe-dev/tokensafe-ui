@@ -101,15 +101,30 @@ const SKIP_DIRS = new Set([
   'node_modules',
   'dist',
   'build',
+  'public',
   'coverage',
+  'backups',
+  'graphify-out',
   '.git',
   '.tokensafe',
   '.vite',
   '.nuxt',
   '.output',
+  '.claude',
+  '.worktrees',
+  '.bun-cache',
 ]);
 
 const SOURCE_EXTENSIONS = new Set(['.vue', '.ts', '.tsx', '.js', '.jsx', '.mjs']);
+
+function isMinifiedBundle(filePath: string, source?: string): boolean {
+  if (/\.min\.(m|c)?js$/i.test(filePath)) return true;
+  if (source !== undefined && source.length > 4096) {
+    const lines = source.split('\n').length || 1;
+    if (source.length / lines > 400) return true;
+  }
+  return false;
+}
 
 function walkSourceFiles(dir: string, out: string[] = []): string[] {
   let entries: fs.Dirent[];
@@ -126,6 +141,7 @@ function walkSourceFiles(dir: string, out: string[] = []): string[] {
       continue;
     }
     if (!entry.isFile()) continue;
+    if (isMinifiedBundle(entry.name)) continue;
     const ext = path.extname(entry.name);
     if (SOURCE_EXTENSIONS.has(ext)) out.push(path.join(dir, entry.name));
   }
@@ -286,6 +302,7 @@ export function scanVueProject(rootDir: string): VueStaticIndex {
     } catch {
       continue;
     }
+    if (isMinifiedBundle(file, source)) continue;
     imports.set(rel, readImports(source));
 
     const ext = path.extname(file);

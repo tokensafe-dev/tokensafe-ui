@@ -26,11 +26,34 @@ export interface StaticDiscoveryResult {
   totalScannedFiles: number;
 }
 
+const SKIP_DIRS = new Set([
+  'node_modules',
+  'dist',
+  'build',
+  'public',
+  'coverage',
+  'backups',
+  'graphify-out',
+  '.claude',
+  '.worktrees',
+  '.bun-cache',
+]);
+
+export function isMinifiedBundle(filePath: string, source?: string): boolean {
+  if (/\.min\.(m|c)?js$/i.test(filePath)) return true;
+  if (source !== undefined && source.length > 4096) {
+    const lineCount = source.split('\n').length || 1;
+    if (source.length / lineCount > 400) return true;
+  }
+  return false;
+}
+
 /**
  * Statically analyzes TSX/JSX source files to discover React components and routes
  * without running the code or requiring a headless DOM environment (Level 1 OUMV).
  */
 export function scanSourceForComponents(source: string, filePath: string): StaticDiscoveredComponent[] {
+  if (isMinifiedBundle(filePath, source)) return [];
   const components: StaticDiscoveredComponent[] = [];
 
   try {
@@ -146,22 +169,25 @@ export function scanProjectStaticResources(projectRoot: string): StaticDiscovery
     const entries = fs.readdirSync(dir, { withFileTypes: true });
 
     for (const entry of entries) {
-      if (entry.name.startsWith('.') || entry.name === 'node_modules' || entry.name === 'dist') {
+      if (entry.name.startsWith('.') || SKIP_DIRS.has(entry.name)) {
         continue;
       }
       const fullPath = path.join(dir, entry.name);
       if (entry.isDirectory()) {
         walk(fullPath);
       } else if (entry.isFile() && /\.(tsx|jsx|ts|js)$/.test(entry.name)) {
+        if (isMinifiedBundle(entry.name)) continue;
+        const source = fs.readFileSync(fullPath, 'utf-8');
+        if (isMinifiedBundle(fullPath, source)) continue;
         totalFiles++;
         const relPath = path.relative(projectRoot, fullPath);
-        const source = fs.readFileSync(fullPath, 'utf-8');
         const found = scanSourceForComponents(source, relPath);
         components.push(...found);
 
         // Next.js App router file route convention
-        if (relPath.includes('app/') && relPath.endsWith('page.tsx')) {
-          const routeSegment = relPath.replace(/^.*app\//, '').replace(/\/page\.tsx$/, '');
+        const relNorm = relPath.replace(/\\/g, '/');
+        if (relNorm.includes('app/') && relNorm.endsWith('page.tsx')) {
+          const routeSegment = relNorm.replace(/^.*app\//, '').replace(/\/page\.tsx$/, '');
           routes.push({
             id: `frontend.route:/${routeSegment}`,
             path: `/${routeSegment}`,

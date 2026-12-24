@@ -19,7 +19,29 @@ import type {
  */
 
 const SOURCE_FILE = /\.(ts|mts|js|mjs)$/;
-const SKIPPED_DIRS = new Set(['node_modules', 'dist', '.angular', '.git', 'out-tsc', 'coverage']);
+const SKIPPED_DIRS = new Set([
+  'node_modules',
+  'dist',
+  'public',
+  'backups',
+  'graphify-out',
+  '.angular',
+  '.git',
+  '.claude',
+  '.worktrees',
+  '.bun-cache',
+  'out-tsc',
+  'coverage',
+]);
+
+function isMinifiedBundle(filePath: string, source?: string): boolean {
+  if (/\.min\.(m|c)?js$/i.test(filePath)) return true;
+  if (source !== undefined && source.length > 4096) {
+    const lines = source.split('\n').length || 1;
+    if (source.length / lines > 400) return true;
+  }
+  return false;
+}
 
 function walkSourceFiles(rootDir: string): string[] {
   const files: string[] = [];
@@ -34,7 +56,7 @@ function walkSourceFiles(rootDir: string): string[] {
       if (entry.name.startsWith('.') || SKIPPED_DIRS.has(entry.name)) continue;
       const full = path.join(dir, entry.name);
       if (entry.isDirectory()) walk(full);
-      else if (entry.isFile() && SOURCE_FILE.test(entry.name)) files.push(full);
+      else if (entry.isFile() && SOURCE_FILE.test(entry.name) && !isMinifiedBundle(entry.name)) files.push(full);
     }
   };
   walk(rootDir);
@@ -148,6 +170,7 @@ export function scanAngularProject(rootDir: string): StaticDiscoveryResult {
     } catch {
       continue;
     }
+    if (isMinifiedBundle(file, source)) continue;
     const relPath = path.relative(rootDir, file).split(path.sep).join('/');
 
     if (source.includes('@Component')) {
