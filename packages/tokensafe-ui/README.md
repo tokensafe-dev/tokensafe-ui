@@ -43,7 +43,7 @@ The adapters implement OUMV's four pillars against a frontend runtime. What each
 - **L1 — interactive surface.** The elements an agent can act on (`id`, label, role, disabled state, current value), discovered from the live DOM (or the framework's component tree for component-level targets).
 - **L2 — component contract.** The contract of one component or target: its declared state, props, actions and effects — from runtime registration or the static component index, depending on the framework.
 - **L3 — source.** The component's source as the agent may edit it, together with an **OCC version token** (the SHA-256 of the file's raw bytes).
-- **L4 — runtime traces.** Recorded browser activity: the requests, store actions and errors the bridge observed.
+- **L4 — runtime traces.** Recorded browser activity: the requests, store actions and errors the bridge observed, including W3C `traceparent` capture on `fetch`/`XMLHttpRequest` calls for cross-stack backend correlation.
 
 Levels are progressive, paginated, and may be versioned with `ifVersion` so a repeated call pays nothing when the workspace has not changed.
 
