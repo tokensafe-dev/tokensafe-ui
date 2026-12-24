@@ -387,7 +387,7 @@ node packages/vite/scripts/certify-react-browser.mjs \
 
 There is **no committed adapter-latency benchmark artifact in this repository**. Earlier versions of this README quoted millisecond figures for `getSource`/`applyEdit`/`observe` on one machine; those numbers are not reproducible from anything checked in and have been removed. What each call actually returns is its own timing breakdown (`oumv/verify` → `timings.t_total_ms` and per-phase fields), so measure on your machine:
 
-The repository's unit and bridge tests (`pnpm test`, 66 files at v0.5.23) cover the controllers and bridges; for per-call latency, read `timings` from a `oumv/verify` response on your own machine and workload.
+The repository's unit and bridge tests (`pnpm test`, 69 files at v0.5.32) cover the controllers and bridges; for per-call latency, read `timings` from a `oumv/verify` response on your own machine and workload.
 
 ### 3. Agent-level benchmark (measured)
 
@@ -481,7 +481,7 @@ Only `tokensafe-ui` and `create-tokensafe-ui` are published to npm; the `@tokens
 
 ### Current status
 
-Shipped and certified in this repository (release `v0.5.23`, 2026-12):
+Shipped and certified in this repository (release `v0.5.32`, 2026-12):
 
 - Vite dev-server bridge with OUMV `1.11.0` (HTTP + SSE + WebSocket), session tokens and the discovery descriptor, for React 18/19, Vue 3, Solid and Angular via Vite/Analog — each Level 3, 87/87, read-only 46/46.
 - Angular CLI `tokensafe-ui:dev-server` builder — Level 3, 87/87 on `ng serve`.
@@ -504,7 +504,7 @@ Shipped and certified in this repository (release `v0.5.23`, 2026-12):
 ### Contributing
 
 ```bash
-pnpm install && pnpm build && pnpm test      # 66 test files, 317 tests + 3 skipped at v0.5.23
+pnpm install && pnpm build && pnpm test      # 69 test files, 333 tests + 3 skipped at v0.5.32
 ```
 
 Sign every commit with `git commit -s` (DCO 1.1). Adapter changes re-run the browser certification and commit the refreshed reports; the CI certification job reproduces them. `README.md` and `packages/tokensafe-ui/README.md` must stay identical (CI checks the diff).
