@@ -1,10 +1,20 @@
 import type { Plugin, ResolvedConfig, ViteDevServer } from 'vite';
-import { version as installedViteVersion } from 'vite';
-
-/** The certified app may run a different Vite major than this package's dev copy. */
-const viteVersion = process.env.TOKENSAFE_UI_VITE_VERSION || installedViteVersion;
+import { createRequire } from 'node:module';
 import fs from 'node:fs';
 import path from 'node:path';
+
+/** Resolve the target app's Vite version lazily so global installs never fail ESM import. */
+function resolveInstalledViteVersion(rootDir: string): string {
+  if (process.env.TOKENSAFE_UI_VITE_VERSION) return process.env.TOKENSAFE_UI_VITE_VERSION;
+  try {
+    const anchorPkg = path.join(path.resolve(rootDir), 'package.json');
+    if (fs.existsSync(anchorPkg)) {
+      const pkg = createRequire(anchorPkg)('vite/package.json');
+      if (pkg && typeof pkg.version === 'string') return pkg.version;
+    }
+  } catch {}
+  return '';
+}
 import crypto from 'node:crypto';
 import { transformAgentDomJsx } from './transformer.js';
 import type { ComponentPatch } from '@tokensafe-ui/patcher';
@@ -319,7 +329,10 @@ export function tokensafeUi(options: TokensafeUiPluginOptions = {}): Plugin {
       isServeCommand = config.command === 'serve';
       resolvedMode = resolveFrameworkMode(config.root || process.cwd(), options.framework);
       if (isServeCommand) {
-        warnUnsupportedVite(viteVersion, config as any);
+        const resolvedViteVersion = resolveInstalledViteVersion(config.root || process.cwd());
+        if (resolvedViteVersion) {
+          warnUnsupportedVite(resolvedViteVersion, config as any);
+        }
       }
     },
 
