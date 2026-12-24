@@ -359,4 +359,45 @@ describe('@tokensafe-ui/vite — observe L1, static scan & caching fixes', () =>
     expect(stub2.body.result.data.items[0].name).toBe('Stub2');
     expect(calls).toBe(2);
   });
+
+  it('extracts TS interface/type declarations and lists availableSymbols on -32009 miss', async () => {
+    fs.writeFileSync(
+      path.join(tmpDir, 'src', 'types-sample.ts'),
+      [
+        'export interface TaskItem { id: string; title: string; }',
+        'export type TaskFilter = "all" | "done";',
+        'export function selectFilteredTasks(items: TaskItem[]) { return items; }',
+        'export class TaskStore { toggle(id: string) { return id; } }',
+      ].join('\n') + '\n',
+      'utf-8'
+    );
+    const controller = createReactOumvController({ rootDir: tmpDir });
+
+    const okRes = await rpcCall(controller, {
+      id: 1,
+      method: 'oumv/getSource',
+      params: { path: 'src/types-sample.ts', symbol: 'TaskItem' },
+    });
+    expect(okRes.body.error).toBeUndefined();
+    expect(okRes.body.result.source).toContain('export interface TaskItem');
+
+    const typeRes = await rpcCall(controller, {
+      id: 2,
+      method: 'oumv/getSource',
+      params: { path: 'src/types-sample.ts', symbol: 'TaskFilter' },
+    });
+    expect(typeRes.body.error).toBeUndefined();
+    expect(typeRes.body.result.source).toContain('export type TaskFilter');
+
+    const missRes = await rpcCall(controller, {
+      id: 3,
+      method: 'oumv/getSource',
+      params: { path: 'src/types-sample.ts', symbol: 'DoesNotExist' },
+    });
+    expect(missRes.body.error.code).toBe(-32009);
+    expect(missRes.body.error.message).toContain('selectFilteredTasks');
+    expect(missRes.body.error.data.availableSymbols).toEqual(
+      expect.arrayContaining(['TaskItem', 'TaskFilter', 'selectFilteredTasks', 'TaskStore', 'TaskStore.toggle'])
+    );
+  });
 });

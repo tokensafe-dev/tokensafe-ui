@@ -465,8 +465,20 @@ function extractSymbolRange(source: string, symbolName: string): { source: strin
       let name: string | undefined;
       if (node.type === 'FunctionDeclaration' && node.id) {
         name = node.id.name;
+      } else if (
+        (node.type === 'TSInterfaceDeclaration' || node.type === 'TSTypeAliasDeclaration' || node.type === 'TSEnumDeclaration') &&
+        node.id
+      ) {
+        name = node.id.name;
       } else if (node.type === 'ExportNamedDeclaration' && node.declaration) {
         if (node.declaration.type === 'FunctionDeclaration' && node.declaration.id) {
+          name = node.declaration.id.name;
+        } else if (
+          (node.declaration.type === 'TSInterfaceDeclaration' ||
+            node.declaration.type === 'TSTypeAliasDeclaration' ||
+            node.declaration.type === 'TSEnumDeclaration') &&
+          node.declaration.id
+        ) {
           name = node.declaration.id.name;
         } else if (node.declaration.type === 'VariableDeclaration') {
           const first = node.declaration.declarations[0];
@@ -492,6 +504,50 @@ function extractSymbolRange(source: string, symbolName: string): { source: strin
     }
   } catch {}
   return null;
+}
+
+function listSymbolNames(source: string, limit = 25): string[] {
+  const names: string[] = [];
+  const push = (n: string | undefined) => {
+    if (!n || names.includes(n) || names.length >= limit) return;
+    names.push(n);
+  };
+  try {
+    const ast = parser.parse(source, { sourceType: 'module', plugins: ['jsx', 'typescript'] });
+    for (const node of ast.program.body) {
+      const decl =
+        node.type === 'ExportNamedDeclaration' || node.type === 'ExportDefaultDeclaration'
+          ? node.declaration
+          : node;
+      if (!decl) continue;
+      if (decl.type === 'ClassDeclaration' || decl.type === 'ClassExpression') {
+        const clsName: string | undefined = decl.id?.name;
+        push(clsName);
+        for (const member of decl.body?.body || []) {
+          const key = (member as any).key;
+          const memberName =
+            key?.type === 'Identifier' ? key.name : key?.type === 'StringLiteral' ? key.value : undefined;
+          if (memberName && memberName !== 'constructor') {
+            push(clsName ? `${clsName}.${memberName}` : memberName);
+          }
+        }
+      } else if (
+        (decl.type === 'FunctionDeclaration' ||
+          decl.type === 'TSInterfaceDeclaration' ||
+          decl.type === 'TSTypeAliasDeclaration' ||
+          decl.type === 'TSEnumDeclaration') &&
+        decl.id?.name
+      ) {
+        push(decl.id.name);
+      } else if (decl.type === 'VariableDeclaration') {
+        for (const d of decl.declarations || []) {
+          if (d?.id?.type === 'Identifier') push(d.id.name);
+        }
+      }
+      if (names.length >= limit) break;
+    }
+  } catch {}
+  return names;
 }
 
 /**
@@ -2293,7 +2349,14 @@ function digestIgnoredPatterns(rootDir: string): { names: Set<string>; globs: Re
             });
           }
           // §4.3: an unknown symbol is -32009, never the whole file under a label.
-          return rpcError(id, ERR_RESOURCE_NOT_FOUND, `RESOURCE_NOT_FOUND: symbol ${symbol} not found`);
+          const available = listSymbolNames(fullSource, 25);
+          const hint = available.length ? ` (available: ${available.join(', ')})` : '';
+          return rpcError(
+            id,
+            ERR_RESOURCE_NOT_FOUND,
+            `RESOURCE_NOT_FOUND: symbol ${symbol} not found${hint}`,
+            available.length ? { availableSymbols: available } : undefined
+          );
         }
 
         const allLines = fullSource.split('\n');
@@ -3015,7 +3078,17 @@ function digestIgnoredPatterns(rootDir: string): { names: Set<string>; globs: Re
             }
             const range = extractSymbol(current, symbol);
             if (!range) {
-              return { ok: false as const, error: rpcError(id, ERR_RESOURCE_NOT_FOUND, `RESOURCE_NOT_FOUND: symbol ${JSON.stringify(symbol)} not found`) };
+              const available = listSymbolNames(current, 25);
+              const hint = available.length ? ` (available: ${available.join(', ')})` : '';
+              return {
+                ok: false as const,
+                error: rpcError(
+                  id,
+                  ERR_RESOURCE_NOT_FOUND,
+                  `RESOURCE_NOT_FOUND: symbol ${JSON.stringify(symbol)} not found${hint}`,
+                  available.length ? { availableSymbols: available } : undefined
+                ),
+              };
             }
             const patched = replaceLinesAt(current, range.startLine, range.endLine, newSource);
             const leak = checkSecretLeak(patched);
