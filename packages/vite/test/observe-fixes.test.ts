@@ -258,6 +258,10 @@ describe('@tokensafe-ui/vite — observe L1, static scan & caching fixes', () =>
       expect(result.payload).toBeUndefined();
       expect(result.data.payload).toBeUndefined();
       expect(result.tokenEstimate).toBe(Math.ceil(JSON.stringify(result.data).length / 4));
+      if (params.level === 'L0' || params.level === 'L2' || params.level === 'L3' || params.level === 'L4') {
+        expect(result.data.evidence).toBeDefined();
+        expect(result.data.evidence.sourceAdapter).toBeTruthy();
+      }
     }
 
     const yamlRes = await rpcCall(controller, {

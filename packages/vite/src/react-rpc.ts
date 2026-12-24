@@ -1951,6 +1951,8 @@ function digestIgnoredPatterns(rootDir: string): { names: Set<string>; globs: Re
             ...(payloadStr !== undefined ? { payload: payloadStr } : {}),
             timestamp: now,
             framework: profile.framework,
+            // Preserve result.data.evidence for L2 contract consumers without duplicating all l2Data fields.
+            data: { evidence: l2Data.evidence },
             ...l2Data,
           });
         }
@@ -2023,6 +2025,8 @@ function digestIgnoredPatterns(rootDir: string): { names: Set<string>; globs: Re
             format,
             ...(payloadStr !== undefined ? { payload: payloadStr } : {}),
             timestamp: now,
+            // Preserve result.data.evidence for L3 contract consumers without duplicating all l3Data fields.
+            data: { evidence: l3Data.evidence },
             ...l3Data,
           });
         }
@@ -2056,6 +2060,8 @@ function digestIgnoredPatterns(rootDir: string): { names: Set<string>; globs: Re
           ...(l4Payload !== undefined ? { payload: l4Payload } : {}),
           timestamp: now,
           framework: profile.framework,
+          // Preserve result.data.evidence for L4 contract consumers without duplicating all l4Data fields.
+          data: { evidence: l4Data.evidence },
           ...l4Data,
         });
       }
