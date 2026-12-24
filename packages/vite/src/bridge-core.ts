@@ -576,6 +576,13 @@ ${options.extraFunctions || ''}
       return s.slice(0, 512);
     };
     var makeHex = function (len) {
+      if (typeof window !== 'undefined' && window.crypto && typeof window.crypto.getRandomValues === 'function') {
+        var bytes = new Uint8Array(Math.ceil(len / 2));
+        window.crypto.getRandomValues(bytes);
+        var hex = '';
+        for (var b = 0; b < bytes.length; b++) hex += bytes[b].toString(16).padStart(2, '0');
+        return hex.slice(0, len);
+      }
       var out = '';
       for (var i = 0; i < len; i++) out += Math.floor(Math.random() * 16).toString(16);
       return out;
@@ -637,20 +644,31 @@ ${options.extraFunctions || ''}
     if (typeof window.XMLHttpRequest === 'function' && window.XMLHttpRequest.prototype) {
       var origXhrOpen = window.XMLHttpRequest.prototype.open;
       var origXhrSend = window.XMLHttpRequest.prototype.send;
+      var origXhrSetHeader = window.XMLHttpRequest.prototype.setRequestHeader;
       window.XMLHttpRequest.prototype.open = function (method, url) {
         try {
-          this.__oumvMeta = { method: String(method || 'GET').toUpperCase(), url: String(url || '') };
+          this.__oumvMeta = { method: String(method || 'GET').toUpperCase(), url: String(url || ''), traceparent: null };
         } catch (e) {}
         return origXhrOpen.apply(this, arguments);
       };
+      if (typeof origXhrSetHeader === 'function') {
+        window.XMLHttpRequest.prototype.setRequestHeader = function (name, value) {
+          try {
+            if (this.__oumvMeta && String(name || '').toLowerCase() === 'traceparent' && value) {
+              this.__oumvMeta.traceparent = String(value);
+            }
+          } catch (e) {}
+          return origXhrSetHeader.apply(this, arguments);
+        };
+      }
       window.XMLHttpRequest.prototype.send = function () {
         var xhr = this;
         var meta = xhr.__oumvMeta;
         if (meta && !shouldSkipUrl(meta.url)) {
           var t0 = performance.now();
-          var tp = isSameOriginUrl(meta.url) ? makeTraceparent() : null;
-          if (tp && typeof xhr.setRequestHeader === 'function') {
-            try { xhr.setRequestHeader('traceparent', tp); } catch (e) {}
+          var tp = meta.traceparent || (isSameOriginUrl(meta.url) ? makeTraceparent() : null);
+          if (tp && !meta.traceparent && typeof origXhrSetHeader === 'function') {
+            try { origXhrSetHeader.call(xhr, 'traceparent', tp); } catch (e) {}
           }
           xhr.addEventListener('loadend', function () {
             var entry = { type: 'xhr', method: meta.method, url: traceUrl(meta.url), status: xhr.status || 0, ok: xhr.status >= 200 && xhr.status < 400, durationMs: Number((performance.now() - t0).toFixed(2)), route: window.location.pathname || '/', timestamp: Date.now() };

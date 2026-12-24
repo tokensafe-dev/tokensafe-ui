@@ -4,9 +4,28 @@ import path from 'node:path';
 import {
   PathJailError,
   isPidAlive,
+  isSensitivePath as _baseIsSensitivePath,
   lockPathForFile,
+  resolveWorkspacePath as _baseResolveWorkspacePath,
   type FileLockOptions,
 } from 'tokensafe-oumv/runtime-core';
+
+export function isSensitivePath(filePath: string): boolean {
+  if (_baseIsSensitivePath(filePath)) return true;
+  const base = path.basename(String(filePath || '')).toLowerCase();
+  if (!base) return false;
+  if (base.endsWith('.example') || base.endsWith('.sample') || base.endsWith('.template')) return false;
+  if (base.includes('.example.') || base.includes('.sample.') || base.includes('.template.')) return false;
+  return base.endsWith('.env');
+}
+
+export function resolveWorkspacePath(inputPath: string, workspaceDir: string): string {
+  const resolved = _baseResolveWorkspacePath(inputPath, workspaceDir);
+  if (isSensitivePath(resolved) || isSensitivePath(inputPath)) {
+    throw new PathJailError(-32003, 'sensitive_path', `SECURITY_VIOLATION: access to a credential file is blocked: "${inputPath}"`);
+  }
+  return resolved;
+}
 
 export {
   PathJailError,
@@ -22,10 +41,10 @@ export {
   getTokensafeHomeDir,
   getWorkspaceRuntimeId,
   isPidAlive,
-  isSensitivePath,
+  isSensitivePath as baseIsSensitivePath,
   isTokensafeIgnoredInRepo,
   lockPathForFile,
-  resolveWorkspacePath,
+  resolveWorkspacePath as baseResolveWorkspacePath,
   splitSourceTarget,
   withDescriptorLockSync,
   writeFileAtomic,

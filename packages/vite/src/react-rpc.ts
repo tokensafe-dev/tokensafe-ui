@@ -1015,7 +1015,17 @@ export function createReactOumvController(options: ReactRpcOptions) {
         },
       };
     }
-    const out = await verifyOutcome(editParams.verify);
+    const out = await (async () => {
+      if (isBrowserConnected()) {
+        const startTs = Number(latestSnapshot?.timestamp || 0);
+        const deadline = Date.now() + 350;
+        while (Date.now() < deadline) {
+          if (Number(latestSnapshot?.timestamp || 0) > startTs) break;
+          await new Promise((r) => setTimeout(r, 25));
+        }
+      }
+      return verifyOutcome(editParams.verify);
+    })();
     return out.ok ? { ...payload, verify: out.result } : { ...payload, verifyError: out.error };
   };
 
@@ -2897,7 +2907,9 @@ function digestIgnoredPatterns(rootDir: string): { names: Set<string>; globs: Re
             } catch (err: any) {
               return { ok: false as const, error: rpcError(id, ERR_SYNTAX, `SYNTAX_ERROR: pre-flight parse failed: ${err.message}`) };
             }
-            const outBuf = Buffer.from(text, 'utf-8');
+            const hadBom = currentBytes.length >= 3 && currentBytes[0] === 0xef && currentBytes[1] === 0xbb && currentBytes[2] === 0xbf;
+            const outText = hadBom && !text.startsWith('\uFEFF') ? `\uFEFF${text}` : text;
+            const outBuf = Buffer.from(outText, 'utf-8');
             writeFileAtomic(resolved, outBuf, stat.mode & 0o777);
             return { ok: true as const, version: computeContentVersion(outBuf), relocated: patchedHunks.relocated };
           });
@@ -3110,7 +3122,9 @@ function digestIgnoredPatterns(rootDir: string): { names: Set<string>; globs: Re
             } catch {
               backupPath = undefined;
             }
-            const outBuf = Buffer.from(patched, 'utf-8');
+            const hadBom = currentBytes.length >= 3 && currentBytes[0] === 0xef && currentBytes[1] === 0xbb && currentBytes[2] === 0xbf;
+            const outText = hadBom && !patched.startsWith('\uFEFF') ? `\uFEFF${patched}` : patched;
+            const outBuf = Buffer.from(outText, 'utf-8');
             writeFileAtomic(resolved, outBuf, stat.mode & 0o777);
             return { ok: true as const, version: computeContentVersion(outBuf), backupPath };
           });

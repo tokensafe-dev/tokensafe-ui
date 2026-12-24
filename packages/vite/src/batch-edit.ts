@@ -275,7 +275,12 @@ export function applyEditBatch(options: BatchEditOptions): BatchEditOutcome {
     const results: BatchEditRecord[] = [];
     try {
       for (const item of staged) {
-        const buf = Buffer.from(item.text, 'utf-8');
+        const hadBom = Boolean(
+          item.existed && item.previous && item.previous.length >= 3 &&
+          item.previous[0] === 0xef && item.previous[1] === 0xbb && item.previous[2] === 0xbf
+        );
+        const outText = hadBom && !item.text.startsWith('\uFEFF') ? `\uFEFF${item.text}` : item.text;
+        const buf = Buffer.from(outText, 'utf-8');
         writeFileAtomic(item.absolute, buf, item.previousMode);
         written.push(item);
         results.push({

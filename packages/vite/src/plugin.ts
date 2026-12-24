@@ -673,6 +673,12 @@ export function tokensafeUi(options: TokensafeUiPluginOptions = {}): Plugin {
             addr && typeof addr === 'object' && addr.port
               ? addr.port
               : server.config?.server?.port || 5173;
+          const rawHost = addr && typeof addr === 'object' && typeof addr.address === 'string' ? addr.address : '';
+          const boundHost =
+            rawHost === '127.0.0.1' ? '127.0.0.1'
+              : rawHost === '::1' ? '[::1]'
+              : rawHost && rawHost !== '0.0.0.0' && rawHost !== '::' ? rawHost
+              : 'localhost';
           // An HTTPS dev server is a different origin scheme; advertising http://
           // sent agents to a port that only speaks TLS (audit Low).
           const secure = Boolean(server.config?.server?.https);
@@ -681,9 +687,9 @@ export function tokensafeUi(options: TokensafeUiPluginOptions = {}): Plugin {
             type: 'frontend',
             name: resolvedMode,
             version: runtimeVersion,
-            url: `${scheme}://localhost:${boundPort}/__oumv/rpc`,
-            sseUrl: `${scheme}://localhost:${boundPort}/__oumv/events`,
-            wsUrl: `${secure ? 'wss' : 'ws'}://localhost:${boundPort}/__oumv/rpc`,
+            url: `${scheme}://${boundHost}:${boundPort}/__oumv/rpc`,
+            sseUrl: `${scheme}://${boundHost}:${boundPort}/__oumv/events`,
+            wsUrl: `${secure ? 'wss' : 'ws'}://${boundHost}:${boundPort}/__oumv/rpc`,
             authToken: sessionToken,
             sessionToken,
             capabilities: {
@@ -1297,11 +1303,17 @@ export function tokensafeUi(options: TokensafeUiPluginOptions = {}): Plugin {
           addr && typeof addr === 'object' && addr.port
             ? addr.port
             : server.config?.server?.port || 5173;
+        const rawHost = addr && typeof addr === 'object' && typeof addr.address === 'string' ? addr.address : '';
+        const boundHost =
+          rawHost === '127.0.0.1' ? '127.0.0.1'
+            : rawHost === '::1' ? '[::1]'
+            : rawHost && rawHost !== '0.0.0.0' && rawHost !== '::' ? rawHost
+            : 'localhost';
         const scheme = server.config?.server?.https ? 'https' : 'http';
         writeRuntimeDescriptor(rootDir, {
           name: 'tokensafe-ui',
           version: '0.1.19',
-          url: `${scheme}://localhost:${port}/__oumv/rpc`,
+          url: `${scheme}://${boundHost}:${port}/__oumv/rpc`,
           sessionToken,
           // Canonical name (wire 1.11.0); the legacy field stays for one MINOR.
           authToken: sessionToken,
