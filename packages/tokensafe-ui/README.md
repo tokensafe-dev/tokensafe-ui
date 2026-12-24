@@ -481,7 +481,7 @@ Only `tokensafe-ui` and `create-tokensafe-ui` are published to npm; the `@tokens
 
 ### Current status
 
-Shipped and certified in this repository (release `v0.5.32`, 2026-12):
+Shipped and certified in this repository (release `v0.5.33`, 2026-12):
 
 - Vite dev-server bridge with OUMV `1.11.0` (HTTP + SSE + WebSocket), session tokens and the discovery descriptor, for React 18/19, Vue 3, Solid and Angular via Vite/Analog — each Level 3, 87/87, read-only 46/46.
 - Angular CLI `tokensafe-ui:dev-server` builder — Level 3, 87/87 on `ng serve`.
@@ -504,7 +504,7 @@ Shipped and certified in this repository (release `v0.5.32`, 2026-12):
 ### Contributing
 
 ```bash
-pnpm install && pnpm build && pnpm test      # 69 test files, 333 tests + 3 skipped at v0.5.32
+pnpm install && pnpm build && pnpm test      # 70 test files, 336 tests + 3 skipped at v0.5.33
 ```
 
 Sign every commit with `git commit -s` (DCO 1.1). Adapter changes re-run the browser certification and commit the refreshed reports; the CI certification job reproduces them. `README.md` and `packages/tokensafe-ui/README.md` must stay identical (CI checks the diff).
