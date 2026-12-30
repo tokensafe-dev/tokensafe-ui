@@ -53,6 +53,7 @@ import {
   presentedOumvSessionToken,
   resolveOumvSessionToken,
   clearWorkspaceRuntimeDescriptor,
+  isReadOnlyAbsentMethod,
 } from '@tokensafe-ui/vite';
 import type { BridgeChannel } from '@tokensafe-ui/vite';
 
@@ -295,11 +296,11 @@ export function createBridgeMiddleware(options: BridgeMiddlewareOptions): Bridge
         return;
       }
       let closed = false;
+      let heartbeat: ReturnType<typeof setInterval> | null = null;
       let cleanup = () => {};
       const writeSse = (chunk: string): boolean => {
         if (closed || (res as any).destroyed) return false;
         if (((res as any).writableLength ?? 0) >= maxBufferedBytes) {
-          closed = true;
           cleanup();
           if (typeof (res as any).destroy === 'function') (res as any).destroy();
           else res.end();
@@ -315,26 +316,32 @@ export function createBridgeMiddleware(options: BridgeMiddlewareOptions): Bridge
         sendJson(res, 403, { error: 'unknown session or token' });
         return;
       }
+      cleanup = () => {
+        if (closed) return;
+        closed = true;
+        if (heartbeat) {
+          clearInterval(heartbeat);
+          heartbeat = null;
+        }
+        unsubscribe();
+      };
+      req.on('close', cleanup);
+      res.on('close', cleanup);
       res.writeHead(200, {
         'content-type': 'text/event-stream',
         'cache-control': 'no-store',
         connection: 'keep-alive',
       });
-      writeSse('event: ready\ndata: {}\n\n');
-      const heartbeat = setInterval(() => {
+      if (!writeSse('event: ready\ndata: {}\n\n')) {
+        return;
+      }
+      heartbeat = setInterval(() => {
         try {
           writeSse('event: ping\ndata: {}\n\n');
         } catch {
           /* closed */
         }
       }, 15000);
-      cleanup = () => {
-        closed = true;
-        clearInterval(heartbeat);
-        unsubscribe();
-      };
-      req.on('close', cleanup);
-      res.on('close', cleanup);
       return;
     }
 
@@ -433,7 +440,42 @@ export function createBridgeMiddleware(options: BridgeMiddlewareOptions): Bridge
 
         // Otherwise it is a JSON-RPC call from the agent.
         const presented = presentedOumvSessionToken(req as any);
-        if (sessionToken && (requireAuth || presented) && !oumvTokensMatch(presented, sessionToken)) {
+        const authed = !sessionToken || ((!requireAuth && !presented) || oumvTokensMatch(presented, sessionToken));
+        // §8.5: check read-only absent methods before session-token auth so stale/missing
+        // tokens still receive -32601 METHOD_NOT_FOUND rather than -32007.
+        if (options.readOnly) {
+          if (Array.isArray(payload)) {
+            const anyAbsent = payload.some((item) => isReadOnlyAbsentMethod(item?.method));
+            if (anyAbsent && (!authed || payload.every((item) => isReadOnlyAbsentMethod(item?.method)))) {
+              sendJson(
+                res,
+                200,
+                payload.map((item) =>
+                  isReadOnlyAbsentMethod(item?.method)
+                    ? {
+                        jsonrpc: '2.0',
+                        id: item?.id ?? null,
+                        error: { code: -32601, message: `Method not found: ${item?.method}` },
+                      }
+                    : {
+                        jsonrpc: '2.0',
+                        id: item?.id ?? null,
+                        error: { code: -32007, message: 'PERMISSION_DENIED: invalid OUMV session token' },
+                      }
+                )
+              );
+              return;
+            }
+          } else if (isReadOnlyAbsentMethod(payload?.method)) {
+            sendJson(res, 200, {
+              jsonrpc: '2.0',
+              id: payload?.id ?? null,
+              error: { code: -32601, message: `Method not found: ${payload?.method}` },
+            });
+            return;
+          }
+        }
+        if (!authed) {
           sendJson(res, 401, {
             jsonrpc: '2.0',
             id: null,

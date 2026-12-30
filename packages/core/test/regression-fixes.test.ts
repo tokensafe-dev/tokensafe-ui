@@ -57,4 +57,22 @@ describe('core query & dom regression fixes', () => {
     expect(html).not.toContain('cite=');
     expect(html).not.toContain('ping=');
   });
+
+  it('blocks executable data: MIME types while preserving safe raster images', () => {
+    const bad = renderToString(
+      h('object', {
+        data: "data:text/xml;charset=utf-8,<script xmlns='http://www.w3.org/1999/xhtml'>alert(1)</script>",
+      })
+    );
+    expect(bad).not.toContain('data=');
+
+    const jsSrc = renderToString(h('script', { src: 'data:text/javascript,alert(1)' }));
+    expect(jsSrc).not.toContain('src=');
+
+    const bareData = renderToString(h('a', { href: 'data:,alert(1)' }));
+    expect(bareData).not.toContain('href=');
+
+    const png = renderToString(h('img', { src: 'data:image/png;base64,iVBORw0KGgo=' }));
+    expect(png).toContain('data:image/png;base64,iVBORw0KGgo=');
+  });
 });

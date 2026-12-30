@@ -278,7 +278,9 @@ function hydrateNode(
             if (val) el.setAttribute(key, '');
             else el.removeAttribute(key);
           } else {
-            el.setAttribute(key, String(val));
+            const sVal = String(val);
+            if (isUnsafeUrlAttr(key, sVal)) el.removeAttribute(key);
+            else el.setAttribute(key, sVal);
           }
         }, {
           name: `dom:${agentId}.${key}`,
@@ -1056,13 +1058,13 @@ const URL_ATTRS = new Set([
 
 function isUnsafeUrlValue(value: string): boolean {
   const normalized = value.replace(/[\u0000-\u0020\u007f]+/g, '').toLowerCase();
-  return (
-    normalized.startsWith('javascript:') ||
-    normalized.startsWith('vbscript:') ||
-    normalized.startsWith('data:text/html') ||
-    normalized.startsWith('data:image/svg+xml') ||
-    normalized.startsWith('data:application/xhtml+xml')
-  );
+  if (normalized.startsWith('javascript:') || normalized.startsWith('vbscript:')) {
+    return true;
+  }
+  if (normalized.startsWith('data:')) {
+    return !/^data:image\/(?:png|jpeg|jpg|gif|webp|avif|bmp|x-icon);/.test(normalized);
+  }
+  return false;
 }
 
 function isUnsafeUrlAttr(key: string, value: string): boolean {

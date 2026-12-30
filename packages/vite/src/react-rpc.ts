@@ -1117,7 +1117,7 @@ const DIGEST_SKIP_DIRS = new Set([
 
   function globToRegExp(pattern: string): RegExp {
     const collapsed = pattern.replace(/\*+/g, '*');
-    const escaped = collapsed.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.');
+    const escaped = collapsed.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.');
     return new RegExp(`^${escaped}$`, 'i');
   }
 
@@ -3178,10 +3178,53 @@ function digestIgnoredPatterns(rootDir: string): {
         }
 
         try {
-          const res = (await loadMcpTools()).atomicApplySourceEdit(resolved, newSource, {
-            expectedVersion,
-            validateTypeScript: /\.(tsx?|jsx?)$/.test(resolved),
-            createBackup: true,
+          const res = await withFileLock(resolved, async () => {
+            if (!fs.existsSync(resolved)) {
+              throw new Error(`File not found: ${resolved}`);
+            }
+            const stat = fs.statSync(resolved);
+            if (!stat.isFile()) {
+              throw new Error(`Target is not a regular file: ${resolved}`);
+            }
+            const existingMode = stat.mode & 0o777;
+            const currentBytes = fs.readFileSync(resolved);
+            const currentVersion = computeContentVersion(currentBytes);
+            if (expectedVersion && currentVersion !== expectedVersion) {
+              throw new Error(
+                `CONFLICT_DETECTED: File was modified concurrently. Expected version '${expectedVersion}', but disk version is '${currentVersion}'. Re-inspect before retrying.`
+              );
+            }
+            const leak = checkSecretLeak(newSource);
+            if (leak.hasLeak) {
+              throw new Error(`SECURITY_VIOLATION: ${leak.reason}`);
+            }
+            if (/\.(tsx?|jsx?)$/.test(resolved)) {
+              try {
+                validateSource(resolved, newSource);
+              } catch (err: any) {
+                throw new Error(`SYNTAX_ERROR: TypeScript/JSX parse failed: ${err?.message ?? err}`);
+              }
+            }
+            let backupPath: string | undefined;
+            const backupDir = ensureBackupDir(getOutOfRepoBackupDir(rootDir));
+            const unique = `${Date.now()}.${process.pid}.${crypto.randomBytes(6).toString('hex')}`;
+            backupPath = path.join(backupDir, `${path.basename(resolved)}.${unique}.bak`);
+            writeFileAtomic(backupPath, currentBytes, 0o600);
+            const hadBom = currentBytes.length >= 3 && currentBytes[0] === 0xef && currentBytes[1] === 0xbb && currentBytes[2] === 0xbf;
+            const outText = hadBom && !newSource.startsWith('\uFEFF') ? `\uFEFF${newSource}` : newSource;
+            const payloadBytes = Buffer.from(outText, 'utf-8');
+            writeFileAtomic(resolved, payloadBytes, existingMode);
+            const writtenBytes = fs.readFileSync(resolved);
+            if (!writtenBytes.equals(payloadBytes)) {
+              throw new Error('ATOMIC_WRITE_VERIFICATION_FAILED: Written content does not match payload.');
+            }
+            return {
+              success: true,
+              filePath: resolved,
+              version: computeContentVersion(payloadBytes),
+              backupPath,
+              message: `Successfully applied edit to ${path.basename(resolved)}`,
+            };
           });
 
           // HMR invalidation is a nicety: embedded/headless controllers (fixture

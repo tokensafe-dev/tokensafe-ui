@@ -721,7 +721,7 @@ ${options.extraFunctions || ''}
       document.getElementById(target);
     if (byAttr) return byAttr;
     var targetLower = String(target).toLowerCase();
-    var selector = 'button, input, select, textarea, a[href], [role="button"], [role="tab"], [role="link"], [role="checkbox"], [role="switch"], [role], [data-agent-id], [data-testid]';
+    var selector = 'button, input, select, textarea, a[href], [role="button"], [role="tab"], [role="link"], [role="checkbox"], [role="switch"], [data-agent-id], [data-testid]';
     var candidates = root.querySelectorAll(selector);
     var seenIds = new Set();
     var labelMatch = null;
@@ -734,10 +734,17 @@ ${options.extraFunctions || ''}
       if (id === target) return el;
       if (!labelMatch) {
         var txt = (el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.getAttribute('title') || el.textContent || '').replace(/\\s+/g, ' ').trim();
-        if (txt && txt.toLowerCase() === targetLower) labelMatch = el;
+        if (txt && (txt.toLowerCase() === targetLower || txt.slice(0, 60).toLowerCase() === targetLower)) labelMatch = el;
       }
     }
     if (labelMatch) return labelMatch;
+    var roleFallback = root.querySelectorAll('[role]');
+    for (var j = 0; j < roleFallback.length; j++) {
+      var rel = roleFallback[j];
+      if (!isVisibleElement(rel)) continue;
+      var rtxt = (rel.getAttribute('aria-label') || rel.getAttribute('placeholder') || rel.getAttribute('title') || rel.textContent || '').replace(/\\s+/g, ' ').trim();
+      if (rtxt && (rtxt.toLowerCase() === targetLower || rtxt.slice(0, 60).toLowerCase() === targetLower)) return rel;
+    }
     try { return root.querySelector(target); } catch (e) { return null; }
   };
 

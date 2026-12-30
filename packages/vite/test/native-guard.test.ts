@@ -95,9 +95,13 @@ describe('native RPC branch hardening', () => {
       { jsonrpc: '2.0', id: 1, method: 'test_effect', params: { componentId: 'App' } },
       { jsonrpc: '2.0', id: 2, method: 'reload_module', params: { filePath: 'src/App.tsx' } },
       { jsonrpc: '2.0', id: 3, method: 'apply_patch', params: { filePath: 'src/App.tsx', patch: {} } },
+      { jsonrpc: '2.0', id: 4, method: 'test_action', params: { componentId: 'App', action: 'inc' } },
+      { jsonrpc: '2.0', id: 5, method: 'test_action', params: { componentId: 'App', action: 'inc', payload: null } },
+      { jsonrpc: '2.0', id: 6, method: 'test_action', params: { componentId: 'App', action: 'inc', payload: { id: 99 } } },
     ]) {
       const res = await callHttp(rpc, { body });
       expect(res.statusCode, String(body.method)).toBe(403);
+      expect(JSON.parse(res.body).id, String(body.method)).toBe(body.id);
     }
   });
 

@@ -17,3 +17,4 @@ export * from './runtime-store.js';
 export * from './zero-footprint.js';
 export * from './request-guard.js';
 export * from './session-token.js';
+export { isReadOnlyAbsentMethod, READ_ONLY_ABSENT_METHODS } from './read-only.js';

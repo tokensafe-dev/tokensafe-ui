@@ -232,15 +232,14 @@ function executeBatchCore(
         }
         if (item.expectedVersion !== currentVersion) {
           const preview = applyPatchHunks(currentText, hunks as PatchHunkInput[]);
-          const diff = computeOccConflictDiff(
-            preview.ok ? preview.text : String(hunks[0]?.replacement ?? ''),
-            currentText
-          );
+          const diff = preview.ok && preview.text !== currentText
+            ? computeOccConflictDiff(preview.text, currentText)
+            : undefined;
           return {
             ok: false,
             code: ERR_CONFLICT,
             message: `CONFLICT_DETECTED: version mismatch on ${relPath}`,
-            data: { editIndex, path: relPath, expectedVersion: item.expectedVersion, actualVersion: currentVersion, ...diff },
+            data: { editIndex, path: relPath, expectedVersion: item.expectedVersion, actualVersion: currentVersion, ...(diff ?? {}) },
           };
         }
         const patched = applyPatchHunks(currentText, hunks as PatchHunkInput[]);

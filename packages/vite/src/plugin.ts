@@ -6,7 +6,11 @@ import path from 'node:path';
 
 const PLUGIN_VERSION: string = (() => {
   try {
-    const pkgPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../package.json');
+    const baseDir =
+      typeof __dirname === 'string' && __dirname
+        ? __dirname
+        : path.dirname(fileURLToPath(import.meta.url));
+    const pkgPath = path.resolve(baseDir, '../package.json');
     const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf-8'));
     return typeof pkg?.version === 'string' && pkg.version ? pkg.version : '0.0.0';
   } catch {
@@ -1137,7 +1141,7 @@ export function tokensafeUi(options: TokensafeUiPluginOptions = {}): Plugin {
               }
 
               case 'test_action': {
-                const { componentId, action, payload, filePath, expect, assert } = (params || {}) as any;
+                const { componentId, action, payload: actionPayload, filePath, expect, assert } = (params || {}) as any;
                 try {
                   if (readOnly) {
                     res.statusCode = 403;
@@ -1169,7 +1173,7 @@ export function tokensafeUi(options: TokensafeUiPluginOptions = {}): Plugin {
                     }
                   }
 
-                  const testResult = await core.testAction(componentId, action, payload, { expect, assert });
+                  const testResult = await core.testAction(componentId, action, actionPayload, { expect, assert });
                   res.end(JSON.stringify({ jsonrpc: '2.0', id: payload.id ?? 1, result: testResult }));
                 } catch (err: any) {
                   res.statusCode = 500;

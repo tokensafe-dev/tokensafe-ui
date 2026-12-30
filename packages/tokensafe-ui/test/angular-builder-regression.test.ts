@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -64,8 +64,52 @@ describe('angular-builder SSE backpressure & readOnly mode', () => {
       res.destroy = () => { res.destroyed = true; res.emit('close'); };
       res.end = () => {};
 
-      mw(req, res, () => {});
-      expect(res.destroyed).toBe(true);
+      vi.useFakeTimers();
+      try {
+        mw(req, res, () => {});
+        expect(res.destroyed).toBe(true);
+        expect(mw.broker.isConnected()).toBe(false);
+        expect(vi.getTimerCount()).toBe(0);
+      } finally {
+        vi.useRealTimers();
+      }
+    } finally {
+      fs.rmSync(rootDir, { recursive: true, force: true });
+    }
+  });
+
+  it('returns -32601 before auth check under readOnly: true with default requireAuth: true', async () => {
+    const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ng-ro-auth-'));
+    try {
+      const mw = createBridgeMiddleware({
+        rootDir,
+        clientCode: 'export {};',
+        readOnly: true,
+      });
+      const single = await callMiddleware(
+        mw,
+        'POST',
+        BRIDGE_RPC_PATH,
+        { 'content-type': 'application/json' },
+        { jsonrpc: '2.0', id: 10, method: 'oumv/applyEdit', params: {} }
+      );
+      expect(single.status).toBe(200);
+      expect(JSON.parse(single.body).error.code).toBe(-32601);
+
+      const batch = await callMiddleware(
+        mw,
+        'POST',
+        BRIDGE_RPC_PATH,
+        { 'content-type': 'application/json' },
+        [
+          { jsonrpc: '2.0', id: 11, method: 'oumv/applyEdit', params: {} },
+          { jsonrpc: '2.0', id: 12, method: 'oumv/observe', params: {} },
+        ]
+      );
+      expect(batch.status).toBe(200);
+      const arr = JSON.parse(batch.body);
+      expect(arr[0].error.code).toBe(-32601);
+      expect(arr[1].error.code).toBe(-32007);
     } finally {
       fs.rmSync(rootDir, { recursive: true, force: true });
     }

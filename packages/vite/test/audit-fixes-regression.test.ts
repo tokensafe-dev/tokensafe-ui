@@ -155,7 +155,7 @@ describe('audit fixes regression suite', () => {
   });
 
   it('respects path-scoped .gitignore rules in workspaceDigest', async () => {
-    fs.writeFileSync(path.join(root, '.gitignore'), 'docs/index.ts\n');
+    fs.writeFileSync(path.join(root, '.gitignore'), 'docs/index.ts\n*.log\ndocs/*.md\nfoo?.js\ndist/**\n');
     const controller = createReactOumvController({ rootDir: root });
     const first = await rpcCall(controller, { id: 1, method: 'oumv/observe', params: { level: 'L0' } });
     const v1 = first.body.result.workspaceVersion;
@@ -165,6 +165,16 @@ describe('audit fixes regression suite', () => {
     fs.writeFileSync(path.join(root, 'docs', 'index.ts'), 'export const doc = 2222;\n');
     const afterDoc = await rpcCall(controller, { id: 2, method: 'oumv/observe', params: { level: 'L0' } });
     expect(afterDoc.body.result.workspaceVersion).toBe(v1);
+
+    // Create wildcard-ignored files -> digest must stay unchanged.
+    await new Promise((r) => setTimeout(r, 550));
+    fs.writeFileSync(path.join(root, 'app.log'), 'log\n');
+    fs.writeFileSync(path.join(root, 'docs', 'note.md'), '# note\n');
+    fs.writeFileSync(path.join(root, 'fooa.js'), 'export const a = 1;\n');
+    fs.mkdirSync(path.join(root, 'dist', 'sub'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'dist', 'sub', 'out.js'), 'export const out = 1;\n');
+    const afterGlobs = await rpcCall(controller, { id: 21, method: 'oumv/observe', params: { level: 'L0' } });
+    expect(afterGlobs.body.result.workspaceVersion).toBe(v1);
 
     // Modify non-ignored src/index.ts -> digest MUST change (basename stripping used to skip it).
     await new Promise((r) => setTimeout(r, 550));
@@ -290,5 +300,69 @@ describe('audit fixes regression suite', () => {
       expect(checkSecretLeak(s).hasLeak, s).toBe(true);
     }
     expect(checkSecretLeak('export const safe = "hello";').hasLeak).toBe(false);
+  });
+
+  it('does not deadlock when mode=replace and mode=patch run concurrently on the same file', async () => {
+    const controller = createReactOumvController({ rootDir: root });
+    const srcPath = path.join(root, 'src', 'index.ts');
+    const ver = computeContentVersion(fs.readFileSync(srcPath));
+    const started = Date.now();
+    const [rPatch, rReplace] = await Promise.all([
+      rpcCall(controller, {
+        id: 101,
+        method: 'oumv/applyEdit',
+        params: {
+          path: 'src/index.ts',
+          mode: 'patch',
+          expectedVersion: ver,
+          hunks: [{ target: 'export const a = 1;', replacement: 'export const a = 2;' }],
+        },
+      }),
+      rpcCall(controller, {
+        id: 102,
+        method: 'oumv/applyEdit',
+        params: {
+          path: 'src/index.ts',
+          mode: 'replace',
+          expectedVersion: ver,
+          replacement: 'export const a = 3;\n',
+        },
+      }),
+    ]);
+    const elapsed = Date.now() - started;
+    expect(elapsed).toBeLessThan(2000);
+    const statuses = [rPatch.body.result?.status, rReplace.body.result?.status].filter(Boolean);
+    const codes = [rPatch.body.error?.code, rReplace.body.error?.code].filter(Boolean);
+    expect(statuses).toEqual(['APPLIED']);
+    expect(codes).toEqual([-32001]);
+  });
+
+  it('omits bogus whole-file OCC diff when patch preview fails in batch-edit', async () => {
+    const { applyEditBatch } = await import('../src/batch-edit.js');
+    const { resolveWorkspacePath } = await import('../src/oumv-contract.js');
+    const out = applyEditBatch({
+      rootDir: root,
+      edits: [{
+        path: 'src/index.ts',
+        mode: 'patch',
+        expectedVersion: `sha256:${'0'.repeat(64)}`,
+        hunks: [{ target: 'does_not_exist_xyz', replacement: 'export const b = 999;' }],
+      }],
+      resolvePath: (rel) => resolveWorkspacePath(rel, root),
+      syntaxCheck: () => {},
+    });
+    expect(out.ok).toBe(false);
+    if (!out.ok) {
+      expect(out.code).toBe(-32001);
+      expect(out.data?.changedLines).toBeUndefined();
+      expect(out.data?.compactDiff).toBeUndefined();
+    }
+  });
+
+  it('findDomTarget shares interactive selector with collectInteractiveSurface so [role] containers do not hijack labels or shift IDs', async () => {
+    const { getReactBridgeClientCode } = await import('../src/react-bridge.js');
+    const script = getReactBridgeClientCode();
+    expect(script).not.toContain('[role="switch"], [role], [data-agent-id]');
+    expect(script).toContain("var roleFallback = root.querySelectorAll('[role]');");
   });
 });
