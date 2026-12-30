@@ -1049,10 +1049,12 @@ function vnodeToString(node: AgentChild): string {
 
 const SAFE_IDENT = /^[A-Za-z][A-Za-z0-9:-]*$/;
 const SAFE_ATTR = /^[A-Za-z_:][A-Za-z0-9_.:-]*$/;
-const URL_ATTRS = new Set(['href', 'src', 'action', 'formaction', 'xlink:href', 'poster']);
+const URL_ATTRS = new Set([
+  'href', 'src', 'srcset', 'data', 'background', 'cite', 'ping',
+  'action', 'formaction', 'xlink:href', 'poster',
+]);
 
-function isUnsafeUrlAttr(key: string, value: string): boolean {
-  if (!URL_ATTRS.has(key.toLowerCase())) return false;
+function isUnsafeUrlValue(value: string): boolean {
   const normalized = value.replace(/[\u0000-\u0020\u007f]+/g, '').toLowerCase();
   return (
     normalized.startsWith('javascript:') ||
@@ -1061,6 +1063,21 @@ function isUnsafeUrlAttr(key: string, value: string): boolean {
     normalized.startsWith('data:image/svg+xml') ||
     normalized.startsWith('data:application/xhtml+xml')
   );
+}
+
+function isUnsafeUrlAttr(key: string, value: string): boolean {
+  const lower = key.toLowerCase();
+  if (!URL_ATTRS.has(lower)) return false;
+  if (lower === 'srcset') {
+    return value.split(',').some((candidate) => {
+      const url = candidate.trim().split(/\s+/)[0] || '';
+      return isUnsafeUrlValue(url);
+    });
+  }
+  if (lower === 'ping') {
+    return value.trim().split(/\s+/).some((url) => isUnsafeUrlValue(url));
+  }
+  return isUnsafeUrlValue(value);
 }
 
 function serializeJsonForScript(value: unknown): string {

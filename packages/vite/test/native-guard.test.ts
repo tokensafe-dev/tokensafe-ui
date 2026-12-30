@@ -19,6 +19,7 @@ vi.mock('@tokensafe-ui/patcher', () => ({
 }));
 
 import { tokensafeUi } from '../src/index.js';
+import { computeContentVersion } from '../src/oumv-contract.js';
 
 interface FakeResponse {
   statusCode: number;
@@ -102,8 +103,8 @@ describe('native RPC branch hardening', () => {
 
   it('requires expectedVersion for existing files and applies atomically', async () => {
     const rpc = mount(tokensafeUi({ requireAuth: false }));
-    const source = fs.readFileSync(path.join(root, 'src', 'App.tsx'), 'utf-8');
-    const version = crypto.createHash('sha256').update(source).digest('hex').slice(0, 16);
+    const source = fs.readFileSync(path.join(root, 'src', 'App.tsx'));
+    const version = computeContentVersion(source);
     const mutate = (params: Record<string, unknown>) => ({
       jsonrpc: '2.0',
       id: 4,
@@ -129,6 +130,44 @@ describe('native RPC branch hardening', () => {
       body: { jsonrpc: '2.0', id: 5, method: 'apply_patch', params: { filePath: 'src/App.tsx', patch: {} } },
     });
     expect(patchMissing.statusCode).toBe(409);
+  });
+
+  it('validates handshake protocolVersion and advertises honest 1.5.0 native capabilities', async () => {
+    const rpc = mount(tokensafeUi({ requireAuth: false }));
+    const ok = await callHttp(rpc, {
+      body: { jsonrpc: '2.0', id: 10, method: 'oumv/handshake', params: { protocolVersion: '1.5.0' } },
+    });
+    expect(ok.statusCode).toBe(200);
+    const okJson = JSON.parse(ok.body);
+    expect(okJson.result.protocolVersion).toBe('1.5.0');
+    expect(okJson.result.negotiatedVersion).toBe('1.5.0');
+    expect(okJson.result.capabilities.index).toBeUndefined();
+    expect(okJson.result.capabilities.sessions).toBeUndefined();
+    expect(okJson.result.runtimeInfo.version).not.toBe('0.1.18');
+
+    const bad = await callHttp(rpc, {
+      body: { jsonrpc: '2.0', id: 11, method: 'oumv/handshake', params: { protocolVersion: '1.9.0' } },
+    });
+    expect(JSON.parse(bad.body).error.code).toBe(-32006);
+
+    const malformed = await callHttp(rpc, {
+      body: { jsonrpc: '2.0', id: 12, method: 'oumv/handshake', params: { protocolVersion: '1.2' } },
+    });
+    expect(JSON.parse(malformed.body).error.code).toBe(-32006);
+  });
+
+  it('returns JSON-RPC error envelopes for unknown methods and readOnly disabled actions', async () => {
+    const rpc = mount(tokensafeUi({ readOnly: true, requireAuth: false }));
+    const disabled = await callHttp(rpc, {
+      body: { jsonrpc: '2.0', id: 20, method: 'reload_module', params: { filePath: 'src/App.tsx' } },
+    });
+    expect(disabled.statusCode).toBe(403);
+    expect(JSON.parse(disabled.body)).toMatchObject({ jsonrpc: '2.0', id: 20, error: { code: -32601 } });
+
+    const unknown = await callHttp(rpc, {
+      body: { jsonrpc: '2.0', id: 21, method: 'no_such_method', params: {} },
+    });
+    expect(JSON.parse(unknown.body)).toMatchObject({ jsonrpc: '2.0', id: 21, error: { code: -32601 } });
   });
 
   it('jails absolute paths and symlink escapes', async () => {
@@ -167,8 +206,8 @@ describe('native RPC branch hardening', () => {
 
     const targetPath = path.join(root, 'src', 'App.tsx');
     fs.chmodSync(targetPath, 0o750);
-    const source = fs.readFileSync(targetPath, 'utf-8');
-    const version = crypto.createHash('sha256').update(source).digest('hex').slice(0, 16);
+    const source = fs.readFileSync(targetPath);
+    const version = computeContentVersion(source);
     const ok = await callHttp(rpc, {
       body: {
         jsonrpc: '2.0',

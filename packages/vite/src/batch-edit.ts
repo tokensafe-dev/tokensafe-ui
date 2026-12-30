@@ -5,6 +5,7 @@ import {
   computeContentVersion,
   computeOccConflictDiff,
   decodeUtf8Fatal,
+  withFileLock,
   withFileLockSync,
   writeFileAtomic,
 } from './oumv-contract.js';
@@ -75,65 +76,80 @@ interface StagedItem {
  * canonical sorted cross-language file locks, `checkSecretLeak` on every item,
  * OCC conflict diffs on `-32001`, fatal UTF-8 decoding, and reverse-order rollback.
  */
-export function applyEditBatch(options: BatchEditOptions): BatchEditOutcome {
-  const { rootDir, edits, resolvePath, syntaxCheck } = options;
+type PreparedBatchTarget = { item: BatchItem; relPath: string; absolute: string; mode: 'replace' | 'create' | 'patch'; index: number };
+
+function prepareBatchTargets(options: BatchEditOptions):
+  | { ok: true; targets: PreparedBatchTarget[] }
+  | { ok: false; outcome: BatchEditOutcome } {
+  const { edits, resolvePath } = options;
   if (!Array.isArray(edits) || edits.length === 0) {
-    return { ok: false, code: ERR_INVALID_PARAMS, message: 'edits must be a non-empty array' };
+    return { ok: false, outcome: { ok: false, code: ERR_INVALID_PARAMS, message: 'edits must be a non-empty array' } };
   }
   if (edits.length > MAX_BATCH_ITEMS) {
     return {
       ok: false,
-      code: ERR_VALIDATION_FAILED,
-      message: `VALIDATION_FAILED: batch exceeds ${MAX_BATCH_ITEMS} edits`,
-      data: { reason: 'batch_too_large', maxItems: MAX_BATCH_ITEMS },
+      outcome: {
+        ok: false,
+        code: ERR_VALIDATION_FAILED,
+        message: `VALIDATION_FAILED: batch exceeds ${MAX_BATCH_ITEMS} edits`,
+        data: { reason: 'batch_too_large', maxItems: MAX_BATCH_ITEMS },
+      },
     };
   }
 
   // First pass: validate & resolve paths so we can lock all targets in sorted order.
-  const targets: Array<{ item: BatchItem; relPath: string; absolute: string; mode: 'replace' | 'create' | 'patch'; index: number }> = [];
+  const targets: PreparedBatchTarget[] = [];
   const seen = new Set<string>();
   for (let i = 0; i < edits.length; i += 1) {
     const raw = edits[i];
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-      return { ok: false, code: ERR_INVALID_PARAMS, message: `edits[${i}] must be an object` };
+      return { ok: false, outcome: { ok: false, code: ERR_INVALID_PARAMS, message: `edits[${i}] must be an object` } };
     }
     const item = raw as BatchItem;
     const relPath = String(item.path || item.filePath || '').trim();
     if (!relPath) {
-      return { ok: false, code: ERR_INVALID_PARAMS, message: `edits[${i}].path is required` };
+      return { ok: false, outcome: { ok: false, code: ERR_INVALID_PARAMS, message: `edits[${i}].path is required` } };
     }
     const mode = String(item.mode || 'replace').toLowerCase();
     if (mode !== 'replace' && mode !== 'create' && mode !== 'patch') {
       return {
         ok: false,
-        code: ERR_UNSUPPORTED,
-        message: `UNSUPPORTED_CAPABILITY: batch mode ${JSON.stringify(mode)} is not supported`,
+        outcome: {
+          ok: false,
+          code: ERR_UNSUPPORTED,
+          message: `UNSUPPORTED_CAPABILITY: batch mode ${JSON.stringify(mode)} is not supported`,
+        },
       };
     }
     let absolute: string;
     try {
       absolute = resolvePath(relPath);
     } catch (err: any) {
-      return { ok: false, code: ERR_SECURITY, message: err?.message ?? String(err) };
+      return { ok: false, outcome: { ok: false, code: ERR_SECURITY, message: err?.message ?? String(err) } };
     }
     if (seen.has(absolute)) {
       return {
         ok: false,
-        code: ERR_VALIDATION_FAILED,
-        message: `VALIDATION_FAILED: duplicate path ${relPath} in batch`,
-        data: { reason: 'duplicate_path', path: relPath },
+        outcome: {
+          ok: false,
+          code: ERR_VALIDATION_FAILED,
+          message: `VALIDATION_FAILED: duplicate path ${relPath} in batch`,
+          data: { reason: 'duplicate_path', path: relPath },
+        },
       };
     }
     seen.add(absolute);
     targets.push({ item, relPath, absolute, mode, index: i });
   }
 
-  const lockOrder = [...targets.map((t) => t.absolute)].sort();
-  const runLocked = (idx: number): BatchEditOutcome => {
-    if (idx < lockOrder.length) {
-      return withFileLockSync(lockOrder[idx], () => runLocked(idx + 1));
-    }
+  return { ok: true, targets };
+}
 
+function executeBatchCore(
+  rootDir: string,
+  targets: PreparedBatchTarget[],
+  syntaxCheck: (text: string, relPath: string, absolute: string) => void
+): BatchEditOutcome {
     const staged: StagedItem[] = [];
     for (const entry of targets) {
       const { item, relPath, absolute, mode, index: editIndex } = entry;
@@ -215,11 +231,16 @@ export function applyEditBatch(options: BatchEditOptions): BatchEditOutcome {
           };
         }
         if (item.expectedVersion !== currentVersion) {
+          const preview = applyPatchHunks(currentText, hunks as PatchHunkInput[]);
+          const diff = computeOccConflictDiff(
+            preview.ok ? preview.text : String(hunks[0]?.replacement ?? ''),
+            currentText
+          );
           return {
             ok: false,
             code: ERR_CONFLICT,
             message: `CONFLICT_DETECTED: version mismatch on ${relPath}`,
-            data: { editIndex, path: relPath, expectedVersion: item.expectedVersion, actualVersion: currentVersion },
+            data: { editIndex, path: relPath, expectedVersion: item.expectedVersion, actualVersion: currentVersion, ...diff },
           };
         }
         const patched = applyPatchHunks(currentText, hunks as PatchHunkInput[]);
@@ -305,7 +326,31 @@ export function applyEditBatch(options: BatchEditOptions): BatchEditOutcome {
     }
 
     return { ok: true, result: { status: 'APPLIED', edits: results } };
-  };
+}
 
+export function applyEditBatch(options: BatchEditOptions): BatchEditOutcome {
+  const prepared = prepareBatchTargets(options);
+  if (!prepared.ok) return prepared.outcome;
+  const lockOrder = [...prepared.targets.map((t) => t.absolute)].sort();
+  const runLocked = (idx: number): BatchEditOutcome => {
+    if (idx < lockOrder.length) {
+      return withFileLockSync(lockOrder[idx], () => runLocked(idx + 1));
+    }
+    return executeBatchCore(options.rootDir, prepared.targets, options.syntaxCheck);
+  };
+  return runLocked(0);
+}
+
+/** Non-blocking async variant using promise-based cross-process file locks. */
+export async function applyEditBatchAsync(options: BatchEditOptions): Promise<BatchEditOutcome> {
+  const prepared = prepareBatchTargets(options);
+  if (!prepared.ok) return prepared.outcome;
+  const lockOrder = [...prepared.targets.map((t) => t.absolute)].sort();
+  const runLocked = async (idx: number): Promise<BatchEditOutcome> => {
+    if (idx < lockOrder.length) {
+      return withFileLock(lockOrder[idx], () => runLocked(idx + 1));
+    }
+    return executeBatchCore(options.rootDir, prepared.targets, options.syntaxCheck);
+  };
   return runLocked(0);
 }

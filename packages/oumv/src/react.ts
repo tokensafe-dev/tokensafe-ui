@@ -571,10 +571,10 @@ export function createReactAdapter(config: ReactAdapterConfig = {}) {
       // §11: serve our own MINOR and every earlier one; another MAJOR is -32006.
       const requested = String(params?.protocolVersion ?? '').trim();
       if (requested) {
-        const [majorRaw, minorRaw] = requested.split('.');
-        const major = Number(majorRaw);
-        const minor = Number(minorRaw);
-        if (!Number.isInteger(major) || !Number.isInteger(minor) || major !== 1 || minor > 5) {
+        const match = /^(\d+)\.(\d+)\.(\d+)$/.exec(requested);
+        const major = match ? Number(match[1]) : Number.NaN;
+        const minor = match ? Number(match[2]) : Number.NaN;
+        if (!match || !Number.isInteger(major) || !Number.isInteger(minor) || major !== 1 || minor < 0 || minor > 5) {
           const err: any = new Error(
             `UNSUPPORTED_CAPABILITY: protocol version ${requested} (this runtime serves 1.5.0)`,
           );
@@ -585,7 +585,7 @@ export function createReactAdapter(config: ReactAdapterConfig = {}) {
       return {
         protocolVersion: '1.5.0',
         profile: 'frontend' as const,
-        sessionId: `sess-react-${Math.random().toString(36).slice(2, 10)}`,
+        sessionId: `sess-react-${crypto.randomBytes(8).toString('hex')}`,
         runtimeInfo: {
           name: 'react',
           version: '18.x/19.x',

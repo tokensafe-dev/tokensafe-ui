@@ -187,13 +187,10 @@ export function createVueAdapter(config: VueAdapterConfig = {}) {
     async handshake(params: { protocolVersion?: string; requestedCapabilities?: any } = {}) {
       const requested = String(params?.protocolVersion ?? '').trim();
       if (requested) {
-        const [majorRaw, minorRaw] = requested.split('.');
-        if (
-          !Number.isInteger(Number(majorRaw)) ||
-          !Number.isInteger(Number(minorRaw)) ||
-          Number(majorRaw) !== 1 ||
-          Number(minorRaw) > 3
-        ) {
+        const match = /^(\d+)\.(\d+)\.(\d+)$/.exec(requested);
+        const major = match ? Number(match[1]) : Number.NaN;
+        const minor = match ? Number(match[2]) : Number.NaN;
+        if (!match || !Number.isInteger(major) || !Number.isInteger(minor) || major !== 1 || minor < 0 || minor > 5) {
           throw new VueProtocolError(
             ERR_UNSUPPORTED,
             `UNSUPPORTED_CAPABILITY: protocol version ${requested} (this runtime serves ${PROTOCOL_VERSION})`

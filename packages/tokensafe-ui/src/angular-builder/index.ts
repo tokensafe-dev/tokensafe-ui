@@ -115,6 +115,10 @@ export interface BridgeMiddlewareOptions {
   sessionToken?: string;
   /** Refuse agent calls without the token; defaults to true (generated token included). */
   requireAuth?: boolean;
+  /** OUMV §8.5 read-only deployment: disable mutating methods and advertise `readOnly: true`. */
+  readOnly?: boolean;
+  /** §2.3 SSE backpressure bound; slow clients past this byte limit are disconnected. */
+  maxBufferedBytes?: number;
 }
 
 export interface BridgeMiddleware {
@@ -197,10 +201,11 @@ export function createBridgeMiddleware(options: BridgeMiddlewareOptions): Bridge
   const channel = (options.channel ?? new HttpChannel(broker)) as BridgeChannel & { dispatch?: (kind: string, payload: unknown) => void };
   const controller =
     options.controller ??
-    (options.createController ?? ((rootDir: string, ch: BridgeChannel) => createAngularOumvController({ rootDir, channel: ch })))(
+    (options.createController ?? ((rootDir: string, ch: BridgeChannel) => createAngularOumvController({ rootDir, channel: ch, readOnly: options.readOnly })))(
       options.rootDir,
       channel
     );
+  const maxBufferedBytes = options.maxBufferedBytes ?? 1_000_000;
   const configuredToken = resolveOumvSessionToken(options.sessionToken);
   const sessionToken = configuredToken || crypto.randomBytes(16).toString('hex');
   let descriptorWritten = false;
@@ -235,14 +240,14 @@ export function createBridgeMiddleware(options: BridgeMiddlewareOptions): Bridge
       return;
     }
     if (process.env.TOKENSAFE_BUILDER_LOG) {
-      try {
-        fs.appendFileSync(
+      void fs.promises
+        .appendFile(
           process.env.TOKENSAFE_BUILDER_LOG,
           `${req.method || 'GET'} ${pathname} ${String((req.headers || {})['content-type'] || '')}\n`
-        );
-      } catch {
-        /* logging must never break the dev server */
-      }
+        )
+        .catch(() => {
+          /* logging must never break the dev server */
+        });
     }
 
     if (pathname === BRIDGE_SCRIPT_PATH) {
@@ -289,8 +294,22 @@ export function createBridgeMiddleware(options: BridgeMiddlewareOptions): Bridge
         sendJson(res, 400, { error: 'session and t are required for the bridge stream' });
         return;
       }
+      let closed = false;
+      let cleanup = () => {};
+      const writeSse = (chunk: string): boolean => {
+        if (closed || (res as any).destroyed) return false;
+        if (((res as any).writableLength ?? 0) >= maxBufferedBytes) {
+          closed = true;
+          cleanup();
+          if (typeof (res as any).destroy === 'function') (res as any).destroy();
+          else res.end();
+          return false;
+        }
+        res.write(chunk);
+        return true;
+      };
       const unsubscribe = broker.openStream(sessionId, token, (event, data) => {
-        res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+        writeSse(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
       });
       if (!unsubscribe) {
         sendJson(res, 403, { error: 'unknown session or token' });
@@ -301,15 +320,16 @@ export function createBridgeMiddleware(options: BridgeMiddlewareOptions): Bridge
         'cache-control': 'no-store',
         connection: 'keep-alive',
       });
-      res.write('event: ready\ndata: {}\n\n');
+      writeSse('event: ready\ndata: {}\n\n');
       const heartbeat = setInterval(() => {
         try {
-          res.write('event: ping\ndata: {}\n\n');
+          writeSse('event: ping\ndata: {}\n\n');
         } catch {
           /* closed */
         }
       }, 15000);
-      const cleanup = () => {
+      cleanup = () => {
+        closed = true;
         clearInterval(heartbeat);
         unsubscribe();
       };
@@ -374,6 +394,7 @@ export function createBridgeMiddleware(options: BridgeMiddlewareOptions): Bridge
               capabilities: {
                 observeLevels: ['L0', 'L1', 'L2', 'L3', 'L4'],
                 transports: ['http'],
+                ...(options.readOnly ? { readOnly: true } : { occ: true, verify: true }),
               },
             });
             descriptorWritten = true;
@@ -436,17 +457,17 @@ export function createBridgeMiddleware(options: BridgeMiddlewareOptions): Bridge
           sendJson(res, 200, result);
         } catch (error) {
           if (process.env.TOKENSAFE_BUILDER_LOG) {
-            try {
-              const methods = Array.isArray(payload)
-                ? payload.map((entry: any) => `${entry?.method || entry?.id}`).join(',')
-                : String(payload?.method || '');
-              fs.appendFileSync(
+            const methods = Array.isArray(payload)
+              ? payload.map((entry: any) => `${entry?.method || entry?.id}`).join(',')
+              : String(payload?.method || '');
+            void fs.promises
+              .appendFile(
                 process.env.TOKENSAFE_BUILDER_LOG,
                 `RPC-ERROR ${methods}: ${error instanceof Error ? error.stack || error.message : String(error)}\n`
-              );
-            } catch {
-              /* logging only */
-            }
+              )
+              .catch(() => {
+                /* logging only */
+              });
           }
           sendJson(res, 500, {
             jsonrpc: '2.0',

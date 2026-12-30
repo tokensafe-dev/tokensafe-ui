@@ -36,6 +36,8 @@ export interface StreamTransportOptions {
   wsPaths: string[];
   /** True when the request may use the runtime (same token check as HTTP). */
   authorize: (req: IncomingMessage) => boolean;
+  /** When true, refuse SSE and WebSocket connections with 403 (`token_required_non_loopback`). */
+  nonLoopbackWithoutAuth?: boolean;
   /**
    * Origin / Host guard (same instance as the HTTP endpoint). Defaults to the
    * strict loopback-only guard so a caller cannot forget it.
@@ -58,6 +60,7 @@ export interface StreamTransportOptions {
 
 const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 const MAX_WS_PEERS = 64;
+const SUPPORTED_WS_SUBPROTOCOLS = new Set(['oumv', 'oumv.v1', 'tokensafe-oumv']);
 const FATAL_UTF8 = new TextDecoder('utf-8', { fatal: true });
 
 function acceptKey(key: string): string {
@@ -130,7 +133,11 @@ function decodeFrame(buffer: Buffer): FrameResult {
   let payload = buffer.subarray(offset, offset + length);
   if (masked) {
     const mask = buffer.subarray(maskOffset, maskOffset + 4);
-    payload = Buffer.from(payload.map((byte, i) => byte ^ mask[i % 4]));
+    const unmasked = Buffer.allocUnsafe(length);
+    for (let i = 0; i < length; i += 1) {
+      unmasked[i] = payload[i] ^ mask[i & 3];
+    }
+    payload = unmasked;
   }
   return { frame: { fin, opcode, payload, size: offset + length } };
 }
@@ -195,8 +202,8 @@ class WebSocketPeer {
 
   private feed(chunk: Buffer): void {
     if (this.closed) return;
+    // Avoid allocating for an obviously oversized first frame header before concatenating.
     if (this.buffer.length + chunk.length > MAX_WS_MESSAGE_BYTES + 14) {
-      // Bound pre-concat buffering: inspect only the frame header slice without concatenating the full payload.
       const need = Math.max(0, 14 - this.buffer.length);
       const probe = Buffer.concat([this.buffer.subarray(0, Math.min(this.buffer.length, 14)), chunk.subarray(0, need)]);
       const head = decodeFrame(probe);
@@ -207,11 +214,14 @@ class WebSocketPeer {
         this.close(head.errorCode, head.errorReason);
         return;
       }
-      this.buffer = Buffer.alloc(0);
-      this.fragments = [];
-      this.fragmentOpcode = 0;
-      this.close(1009, 'message too big');
-      return;
+      // Cap absurdly large combined bursts while allowing multiple valid pipelined frames.
+      if (this.buffer.length + chunk.length > (MAX_WS_MESSAGE_BYTES + 14) * 8) {
+        this.buffer = Buffer.alloc(0);
+        this.fragments = [];
+        this.fragmentOpcode = 0;
+        this.close(1009, 'message too big');
+        return;
+      }
     }
     this.buffer = Buffer.concat([this.buffer, chunk]);
     for (;;) {
@@ -324,6 +334,22 @@ export function attachStreamTransports(options: StreamTransportOptions): () => v
   const guard = options.guard ?? createOumvRequestGuard();
 
   const sseHandler = (req: IncomingMessage, res: ServerResponse) => {
+    if (options.nonLoopbackWithoutAuth) {
+      res.statusCode = 403;
+      res.setHeader('Content-Type', 'application/json');
+      res.end(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: null,
+          error: {
+            code: -32007,
+            message: 'PERMISSION_DENIED: non-loopback OUMV binding requires auth',
+            data: { reason: 'token_required_non_loopback' },
+          },
+        })
+      );
+      return;
+    }
     const decision = guard.check(req);
     if (!decision.allowed) {
       rejectOumvHttp(res, decision);
@@ -436,6 +462,22 @@ export function attachStreamTransports(options: StreamTransportOptions): () => v
     if (!options.wsPaths.includes(pathname)) return; // Vite HMR owns the rest.
     // Browsers apply no CORS to WebSockets: Origin/Host are checked first and a
     // refused upgrade is closed before any 101 is written.
+    if (options.nonLoopbackWithoutAuth) {
+      const body = JSON.stringify({
+        jsonrpc: '2.0',
+        id: null,
+        error: {
+          code: -32007,
+          message: 'PERMISSION_DENIED: non-loopback OUMV binding requires auth',
+          data: { reason: 'token_required_non_loopback' },
+        },
+      });
+      socket.write(
+        `HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`
+      );
+      socket.destroy();
+      return;
+    }
     if (!guard.check(req).allowed) {
       rejectOumvUpgrade(socket);
       return;
@@ -470,8 +512,13 @@ export function attachStreamTransports(options: StreamTransportOptions): () => v
       'Connection: Upgrade',
       `Sec-WebSocket-Accept: ${acceptKey(key)}`,
     ];
-    if (String(req.headers['sec-websocket-protocol'] ?? '').trim()) {
-      headers.push(`Sec-WebSocket-Protocol: ${String(req.headers['sec-websocket-protocol']).split(',')[0].trim()}`);
+    const requestedProtocols = String(req.headers['sec-websocket-protocol'] ?? '')
+      .split(',')
+      .map((entry) => entry.trim())
+      .filter(Boolean);
+    const negotiatedProtocol = requestedProtocols.find((proto) => SUPPORTED_WS_SUBPROTOCOLS.has(proto));
+    if (negotiatedProtocol) {
+      headers.push(`Sec-WebSocket-Protocol: ${negotiatedProtocol}`);
     }
     socket.write(headers.join('\r\n') + '\r\n\r\n');
 

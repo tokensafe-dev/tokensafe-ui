@@ -26,9 +26,9 @@ import {
   ensureBackupDir,
   PathJailError,
   resolveWorkspacePath,
-  withFileLockSync,
+  withFileLock,
 } from './oumv-contract.js';
-import { applyEditBatch } from './batch-edit.js';
+import { applyEditBatchAsync } from './batch-edit.js';
 import { applyPatchHunks } from './patch-hunks.js';
 import { isReadOnlyAbsentMethod } from './read-only.js';
 import { SOLID_PACKAGE_NAME } from './solid-bridge.js';
@@ -1121,23 +1121,40 @@ const DIGEST_SKIP_DIRS = new Set([
     return new RegExp(`^${escaped}$`, 'i');
   }
 
-/** .gitignore names/globs a walker may skip (paths match by basename). */
-function digestIgnoredPatterns(rootDir: string): { names: Set<string>; globs: RegExp[] } {
+/** .gitignore rules split into bare basename matchers and relative-path matchers. */
+function digestIgnoredPatterns(rootDir: string): {
+  names: Set<string>;
+  globs: RegExp[];
+  relPaths: Set<string>;
+  relGlobs: RegExp[];
+} {
   const names = new Set<string>();
   const globs: RegExp[] = [];
+  const relPaths = new Set<string>();
+  const relGlobs: RegExp[] = [];
   try {
     const text = fs.readFileSync(path.join(rootDir, '.gitignore'), 'utf-8');
     for (const raw of text.split(/\r?\n/)) {
       const line = raw.trim();
       if (!line || line.startsWith('#') || line.startsWith('!')) continue;
+      const anchored = line.startsWith('/');
       const cleaned = line.replace(/^\/+/, '').replace(/\/+$/, '');
-      const base = cleaned.split('/').filter(Boolean).pop() || '';
-      if (!base) continue;
-      if (/[*?[\]]/.test(base)) globs.push(globToRegExp(base));
-      else names.add(base);
+      if (!cleaned) continue;
+      const hasSlash = cleaned.includes('/') || anchored;
+      if (hasSlash) {
+        if (/[*?[\]]/.test(cleaned)) {
+          relGlobs.push(globToRegExp(cleaned));
+        } else {
+          relPaths.add(cleaned);
+        }
+      } else if (/[*?[\]]/.test(cleaned)) {
+        globs.push(globToRegExp(cleaned));
+      } else {
+        names.add(cleaned);
+      }
     }
   } catch {}
-  return { names, globs };
+  return { names, globs, relPaths, relGlobs };
 }
 
 /**
@@ -1160,6 +1177,13 @@ function digestIgnoredPatterns(rootDir: string): { names: Set<string>; globs: Re
     if (cached && Date.now() - cached.at < DIGEST_CACHE_TTL_MS) return cached.token;
     const ignored = digestIgnoredPatterns(dir);
     const entries: string[] = [];
+    const isIgnoredRel = (rel: string): boolean => {
+      if (ignored.relPaths.has(rel)) return true;
+      for (const p of ignored.relPaths) {
+        if (rel.startsWith(p + '/')) return true;
+      }
+      return ignored.relGlobs.some((rx) => rx.test(rel));
+    };
     const walk = (cur: string): void => {
       let children: fs.Dirent[];
       try {
@@ -1171,6 +1195,8 @@ function digestIgnoredPatterns(rootDir: string): { names: Set<string>; globs: Re
         if (ignored.names.has(child.name) || ignored.globs.some((rx) => rx.test(child.name))) continue;
         const full = path.join(cur, child.name);
         if (child.isSymbolicLink()) continue;
+        const rel = path.relative(dir, full).split(path.sep).join('/');
+        if (isIgnoredRel(rel)) continue;
         if (child.isDirectory()) {
           if (!DIGEST_SKIP_DIRS.has(child.name)) walk(full);
           continue;
@@ -1181,7 +1207,6 @@ function digestIgnoredPatterns(rootDir: string): { names: Set<string>; globs: Re
         try {
           const stat = fs.lstatSync(full);
           if (!stat.isFile()) continue;
-          const rel = path.relative(dir, full).split(path.sep).join('/');
           entries.push(`${rel}:${stat.size}:${stat.mtimeMs}`);
         } catch {
           // an unreadable entry contributes nothing
@@ -1436,14 +1461,25 @@ function digestIgnoredPatterns(rootDir: string): { names: Set<string>; globs: Re
         // intersection stays empty instead of being widened back.
         const requested = params?.requestedCapabilities;
         if (requested && typeof requested === 'object') {
-          const reqLevels = Array.isArray(requested.observe?.levels) ? requested.observe.levels : [];
-          const reqFormats = Array.isArray(requested.observe?.formats) ? requested.observe.formats : [];
-          if (reqLevels.length > 0) {
-            capabilities.observe.levels = capabilities.observe.levels.filter((level: string) => reqLevels.includes(level));
+          if (Array.isArray(requested.observe?.levels)) {
+            capabilities.observe.levels = capabilities.observe.levels.filter((level: string) => requested.observe.levels.includes(level));
           }
-          if (reqFormats.length > 0) {
-            capabilities.observe.formats = capabilities.observe.formats.filter((format: string) => reqFormats.includes(format));
+          if (Array.isArray(requested.observe?.formats)) {
+            capabilities.observe.formats = capabilities.observe.formats.filter((format: string) => requested.observe.formats.includes(format));
           }
+          const narrowBooleans = (targetObj: Record<string, any> | undefined, reqObj: unknown) => {
+            if (!targetObj || !reqObj || typeof reqObj !== 'object') return;
+            for (const key of Object.keys(targetObj)) {
+              if (typeof targetObj[key] === 'boolean' && (reqObj as Record<string, any>)[key] === false) {
+                targetObj[key] = false;
+              }
+            }
+          };
+          narrowBooleans(capabilities.understand, requested.understand);
+          narrowBooleans(capabilities.mutate, requested.mutate);
+          narrowBooleans(capabilities.verify, requested.verify);
+          narrowBooleans(capabilities.index, requested.index);
+          narrowBooleans(capabilities.sessions, requested.sessions);
         }
         return rpcSuccess(id, {
           protocolVersion: '1.11.0',
@@ -2763,7 +2799,7 @@ function digestIgnoredPatterns(rootDir: string): { names: Set<string>; globs: Re
               { reason: 'verify_not_batchable' }
             );
           }
-          const batch = applyEditBatch({
+          const batch = await applyEditBatchAsync({
             rootDir,
             edits: params.edits,
             resolvePath: (rel) => validateProjectPath(rel, rootDir),
@@ -2830,7 +2866,7 @@ function digestIgnoredPatterns(rootDir: string): { names: Set<string>; globs: Re
           } catch (err: any) {
             return rpcError(id, ERR_SYNTAX, `SYNTAX_ERROR: pre-flight parse failed: ${err.message}`);
           }
-          const createOutcome = withFileLockSync(resolved, () => {
+          const createOutcome = await withFileLock(resolved, () => {
             if (fs.existsSync(resolved)) {
               return { ok: false as const, error: rpcError(id, ERR_CONFLICT, 'CONFLICT_DETECTED: file already exists; use mode=replace with its version', { reason: 'file_exists' }) };
             }
@@ -2859,7 +2895,7 @@ function digestIgnoredPatterns(rootDir: string): { names: Set<string>; globs: Re
               reason: 'hunks_required',
             });
           }
-          const patchOutcome = withFileLockSync(resolved, () => {
+          const patchOutcome = await withFileLock(resolved, () => {
             if (!fs.existsSync(resolved)) {
               return { ok: false as const, error: rpcError(id, ERR_RESOURCE_NOT_FOUND, `File not found: ${relPath}`) };
             }
@@ -2932,7 +2968,7 @@ function digestIgnoredPatterns(rootDir: string): { names: Set<string>; globs: Re
               reason: 'replacement_forbidden',
             });
           }
-          const deleteOutcome = withFileLockSync(resolved, () => {
+          const deleteOutcome = await withFileLock(resolved, () => {
             if (!fs.existsSync(resolved)) {
               return { ok: false as const, error: rpcError(id, ERR_RESOURCE_NOT_FOUND, `File not found: ${relPath}`) };
             }
@@ -2995,8 +3031,8 @@ function digestIgnoredPatterns(rootDir: string): { names: Set<string>; globs: Re
             });
           }
           const [firstLock, secondLock] = [resolved, target].sort();
-          const renameOutcome = withFileLockSync(firstLock, () =>
-            withFileLockSync(secondLock, () => {
+          const renameOutcome = await withFileLock(firstLock, () =>
+            withFileLock(secondLock, () => {
               if (!fs.existsSync(resolved)) {
                 return { ok: false as const, error: rpcError(id, ERR_RESOURCE_NOT_FOUND, `File not found: ${relPath}`) };
               }
@@ -3062,7 +3098,7 @@ function digestIgnoredPatterns(rootDir: string): { names: Set<string>; globs: Re
           if (typeof newSource !== 'string' || newSource.length === 0) {
             return rpcError(id, ERR_INVALID_PARAMS, 'replacement is required for mode=symbol');
           }
-          const symbolOutcome = withFileLockSync(resolved, () => {
+          const symbolOutcome = await withFileLock(resolved, () => {
             if (!fs.existsSync(resolved)) {
               return { ok: false as const, error: rpcError(id, ERR_RESOURCE_NOT_FOUND, `File not found: ${relPath}`) };
             }

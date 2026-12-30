@@ -118,24 +118,7 @@ export function realpathSegments(resolved: string, seen: Set<string> = new Set()
   return path.resolve(current);
 }
 
-export function checkSecretLeak(content: string): { hasLeak: boolean; reason?: string } {
-  if (content.includes('BEGIN PRIVATE KEY') || content.includes('BEGIN RSA PRIVATE KEY')) {
-    return { hasLeak: true, reason: 'Hardcoded private key detected in source payload' };
-  }
-  const secretPatterns = [
-    /ghp_[a-zA-Z0-9]{36}/,
-    /gho_[a-zA-Z0-9]{36}/,
-    /sk-[a-zA-Z0-9]{32,}/,
-    /xox[baprs]-[0-9a-zA-Z]{10,}/,
-    /AIza[0-9A-Za-z-_]{35}/,
-  ];
-  for (const pattern of secretPatterns) {
-    if (pattern.test(content)) {
-      return { hasLeak: true, reason: `Potential secret or API token matching pattern '${pattern.source}' detected` };
-    }
-  }
-  return { hasLeak: false };
-}
+export { checkSecretLeak } from '@tokensafe-ui/mcp';
 
 export function ensureBackupDir(dir: string): string {
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -225,6 +208,45 @@ function sleepSync(ms: number): void {
   } catch {
     const waitUntil = Date.now() + ms;
     while (Date.now() < waitUntil) {}
+  }
+}
+
+function sleepAsync(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, Math.max(1, Math.floor(ms))));
+}
+
+export async function withFileLock<T>(
+  filePath: string,
+  fn: () => T | Promise<T>,
+  options: FileLockOptions = {}
+): Promise<T> {
+  const timeoutMs = options.timeoutMs ?? 5000;
+  const staleMs = options.staleMs ?? 60_000;
+  const pollIntervalMs = Math.max(1, options.pollIntervalMs ?? 5);
+  const lockPath = lockPathForFile(filePath, options);
+  fs.mkdirSync(path.dirname(lockPath), { recursive: true, mode: 0o700 });
+  const token = crypto.randomBytes(16).toString('hex');
+  const deadline = Date.now() + timeoutMs;
+  while (true) {
+    try {
+      const fd = fs.openSync(lockPath, 'wx', 0o600);
+      try {
+        fs.writeSync(fd, JSON.stringify({ pid: process.pid, startedAt: Date.now(), token }));
+      } finally {
+        fs.closeSync(fd);
+      }
+      break;
+    } catch (err: any) {
+      if (err?.code !== 'EEXIST') throw err;
+      if (tryReclaimStaleLock(lockPath, staleMs)) continue;
+      if (Date.now() >= deadline) throw new Error(`Timed out acquiring file lock for ${filePath}`);
+      await sleepAsync(pollIntervalMs);
+    }
+  }
+  try {
+    return await fn();
+  } finally {
+    releaseIfOwner(lockPath, token);
   }
 }
 

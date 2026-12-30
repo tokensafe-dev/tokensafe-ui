@@ -64,7 +64,8 @@ export function createQuery<T>(options: QueryOptions<T>): QueryResult<T> {
 
   const executeFetch = async (): Promise<T | null> => {
     if (!entry) return null;
-    const isEnabled = typeof options.enabled === 'function' ? options.enabled() : options.enabled !== false;
+    const opts = entry.options;
+    const isEnabled = typeof opts.enabled === 'function' ? opts.enabled() : opts.enabled !== false;
     if (!isEnabled) {
       entry.isLoading.value = false;
       return null;
@@ -72,7 +73,7 @@ export function createQuery<T>(options: QueryOptions<T>): QueryResult<T> {
 
     entry.isFetching.value = true;
     try {
-      const result = await options.queryFn();
+      const result = await opts.queryFn();
       entry.data.value = result;
       entry.error.value = null;
       entry.lastFetched = Date.now();
@@ -105,9 +106,10 @@ export function createQuery<T>(options: QueryOptions<T>): QueryResult<T> {
   const setupInterval = () => {
     stopInterval();
     if (typeof document !== 'undefined' && document.hidden) return;
-    const intervalMs = typeof options.refetchInterval === 'function'
-      ? options.refetchInterval(entry.data.value)
-      : options.refetchInterval;
+    const refetchInterval = entry.options.refetchInterval;
+    const intervalMs = typeof refetchInterval === 'function'
+      ? refetchInterval(entry.data.value)
+      : refetchInterval;
 
     if (typeof intervalMs === 'number' && intervalMs > 0 && typeof window !== 'undefined') {
       entry.intervalTimer = setInterval(() => {

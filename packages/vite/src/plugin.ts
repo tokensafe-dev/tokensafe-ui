@@ -1,7 +1,18 @@
 import type { Plugin, ResolvedConfig, ViteDevServer } from 'vite';
 import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
 import fs from 'node:fs';
 import path from 'node:path';
+
+const PLUGIN_VERSION: string = (() => {
+  try {
+    const pkgPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../package.json');
+    const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf-8'));
+    return typeof pkg?.version === 'string' && pkg.version ? pkg.version : '0.0.0';
+  } catch {
+    return '0.0.0';
+  }
+})();
 
 /** Resolve the target app's Vite version lazily so global installs never fail ESM import. */
 function resolveInstalledViteVersion(rootDir: string): string {
@@ -20,8 +31,9 @@ import { transformAgentDomJsx } from './transformer.js';
 import type { ComponentPatch } from '@tokensafe-ui/patcher';
 import {
   checkSecretLeak,
+  computeContentVersion,
   resolveWorkspacePath,
-  withFileLockSync,
+  withFileLock,
   writeFileAtomic,
 } from './oumv-contract.js';
 
@@ -604,23 +616,38 @@ export function tokensafeUi(options: TokensafeUiPluginOptions = {}): Plugin {
             // §8.5: the registry check runs before the session-token check, so a
             // stale token cannot turn an absent mutating method into -32007.
             if (readOnly) {
-              const items = Array.isArray(payload) ? payload : [payload];
-              if (items.length > 0 && items.every((item) => isReadOnlyAbsentMethod(item?.method))) {
+              if (Array.isArray(payload)) {
+                const authed = isAuthorized(req);
+                const anyAbsent = payload.some((item) => isReadOnlyAbsentMethod(item?.method));
+                if (anyAbsent && (!authed || payload.every((item) => isReadOnlyAbsentMethod(item?.method)))) {
+                  res.statusCode = 200;
+                  res.end(
+                    JSON.stringify(
+                      payload.map((item) =>
+                        isReadOnlyAbsentMethod(item?.method)
+                          ? {
+                              jsonrpc: '2.0',
+                              id: item?.id ?? null,
+                              error: { code: -32601, message: `Method not found: ${item?.method}` },
+                            }
+                          : {
+                              jsonrpc: '2.0',
+                              id: item?.id ?? null,
+                              error: { code: -32007, message: 'PERMISSION_DENIED: invalid OUMV session token' },
+                            }
+                      )
+                    )
+                  );
+                  return;
+                }
+              } else if (isReadOnlyAbsentMethod(payload?.method)) {
                 res.statusCode = 200;
                 res.end(
-                  JSON.stringify(
-                    Array.isArray(payload)
-                      ? payload.map((item) => ({
-                          jsonrpc: '2.0',
-                          id: item?.id ?? null,
-                          error: { code: -32601, message: `Method not found: ${item?.method}` },
-                        }))
-                      : {
-                          jsonrpc: '2.0',
-                          id: payload?.id ?? null,
-                          error: { code: -32601, message: `Method not found: ${payload?.method}` },
-                        }
-                  )
+                  JSON.stringify({
+                    jsonrpc: '2.0',
+                    id: payload?.id ?? null,
+                    error: { code: -32601, message: `Method not found: ${payload?.method}` },
+                  })
                 );
                 return;
               }
@@ -629,6 +656,28 @@ export function tokensafeUi(options: TokensafeUiPluginOptions = {}): Plugin {
             if (!isAuthorized(req)) {
               denyUnauthorized(res);
               return;
+            }
+
+            // §2.2 / HTTP precondition: reject If-Match when it contradicts expectedVersion.
+            const ifMatchRaw = String(req.headers['if-match'] ?? '').trim();
+            if (ifMatchRaw && !Array.isArray(payload) && (payload?.method === 'oumv/applyEdit' || payload?.method === 'oumv/mutate')) {
+              const normalizedIfMatch = ifMatchRaw.replace(/^W\//i, '').replace(/^"|"$/g, '').trim();
+              const expectedVer = typeof payload?.params?.expectedVersion === 'string' ? payload.params.expectedVersion.trim() : '';
+              if (expectedVer && normalizedIfMatch && normalizedIfMatch !== '*' && normalizedIfMatch !== expectedVer) {
+                res.statusCode = 200;
+                res.end(
+                  JSON.stringify({
+                    jsonrpc: '2.0',
+                    id: payload?.id ?? null,
+                    error: {
+                      code: -32602,
+                      message: 'INVALID_PARAMS: If-Match header conflicts with params.expectedVersion',
+                      data: { reason: 'if_match_conflicts_with_expected_version', ifMatch: normalizedIfMatch, expectedVersion: expectedVer },
+                    },
+                  })
+                );
+                return;
+              }
             }
 
             try {
@@ -658,6 +707,7 @@ export function tokensafeUi(options: TokensafeUiPluginOptions = {}): Plugin {
           ssePaths: ['/__oumv/events', '/__tokensafe_ui/events', '/__agent_dom/events'],
           wsPaths: ['/__oumv/rpc', '/__tokensafe_ui/rpc', '/__agent_dom/rpc'],
           authorize: isAuthorized,
+          nonLoopbackWithoutAuth,
           guard,
           getTracesSince: (seq: number) => controller.getTracesSince(seq) as any,
           getEventsSince: (controller as any).getEventsSince,
@@ -765,7 +815,6 @@ export function tokensafeUi(options: TokensafeUiPluginOptions = {}): Plugin {
           denyUnauthorized(res);
           return;
         }
-        const [core, patcher] = await Promise.all([loadNativeCore(), loadNativePatcher()]);
         if (req.method !== 'POST') {
           res.statusCode = 405;
           res.end(JSON.stringify({ error: 'Method not allowed' }));
@@ -822,12 +871,15 @@ export function tokensafeUi(options: TokensafeUiPluginOptions = {}): Plugin {
               res.end(
                 JSON.stringify({
                   jsonrpc: '2.0',
-                  id: payload.id ?? 1,
+                  id: payload.id ?? null,
                   error: { code: -32601, message: `Method not found: ${method}` },
                 })
               );
               return;
             }
+
+            // Defer loading native runtime packages until HTTP, JSON, and readOnly guards pass.
+            const [core, patcher] = await Promise.all([loadNativeCore(), loadNativePatcher()]);
 
             // Native branch only: every path the client names is confined to the
             // project root (an absolute filePath used to be loaded and patched as-is),
@@ -850,17 +902,36 @@ export function tokensafeUi(options: TokensafeUiPluginOptions = {}): Plugin {
             switch (method) {
               case 'oumv/handshake':
               case 'handshake': {
+                const requestedVersion = String(params?.protocolVersion ?? '').trim();
+                if (requestedVersion) {
+                  const match = /^(\d+)\.(\d+)\.(\d+)$/.exec(requestedVersion);
+                  const major = match ? Number(match[1]) : Number.NaN;
+                  const minor = match ? Number(match[2]) : Number.NaN;
+                  if (!match || !Number.isInteger(major) || !Number.isInteger(minor) || major !== 1 || minor < 0 || minor > 5) {
+                    res.end(
+                      JSON.stringify({
+                        jsonrpc: '2.0',
+                        id: payload.id ?? null,
+                        error: {
+                          code: -32006,
+                          message: `UNSUPPORTED_CAPABILITY: protocol version ${requestedVersion} (this runtime serves 1.5.0)`,
+                        },
+                      })
+                    );
+                    break;
+                  }
+                }
                 res.end(
                   JSON.stringify({
                     jsonrpc: '2.0',
                     id: payload.id ?? 1,
                     result: {
-                      protocolVersion: '1.11.0',
-                      negotiatedVersion: String((payload.params && payload.params.protocolVersion) || '1.11.0'),
+                      protocolVersion: '1.5.0',
+                      negotiatedVersion: requestedVersion || '1.5.0',
                       profile: 'frontend',
                       runtimeInfo: {
                         name: 'tokensafe-ui',
-                        version: '0.1.18',
+                        version: PLUGIN_VERSION,
                         framework: 'SolidJS + TokenSafe',
                         workspaceRoot: server.config.root,
                       },
@@ -890,7 +961,7 @@ export function tokensafeUi(options: TokensafeUiPluginOptions = {}): Plugin {
                 const resultData: any = {
                   pulse: 'healthy',
                   runtime: 'tokensafe-ui',
-                  version: '0.1.16',
+                  version: PLUGIN_VERSION,
                   activeComponentsCount: core.activeInstances.size,
                 };
 
@@ -963,8 +1034,8 @@ export function tokensafeUi(options: TokensafeUiPluginOptions = {}): Plugin {
                   res.end(
                     JSON.stringify({
                       jsonrpc: '2.0',
-                      id: payload.id ?? 1,
-                      error: { message: err.message },
+                      id: payload.id ?? null,
+                      error: { code: -32603, message: err.message },
                     })
                   );
                 }
@@ -980,8 +1051,8 @@ export function tokensafeUi(options: TokensafeUiPluginOptions = {}): Plugin {
                   res.end(
                     JSON.stringify({
                       jsonrpc: '2.0',
-                      id: payload.id ?? 1,
-                      error: { message: 'Missing filePath or patch in mutate' },
+                      id: payload.id ?? null,
+                      error: { code: -32602, message: 'Missing filePath or patch in mutate' },
                     })
                   );
                   break;
@@ -994,31 +1065,32 @@ export function tokensafeUi(options: TokensafeUiPluginOptions = {}): Plugin {
                   res.end(
                     JSON.stringify({
                       jsonrpc: '2.0',
-                      id: payload.id ?? 1,
-                      error: { message: 'path is outside the project root' },
+                      id: payload.id ?? null,
+                      error: { code: -32003, message: 'path is outside the project root' },
                     })
                   );
                   break;
                 }
-                const mutateOutcome = withFileLockSync(resolvedPath, () => {
+                const mutateOutcome = await withFileLock(resolvedPath, () => {
                   if (!fs.existsSync(resolvedPath)) {
-                    return { status: 404, error: { message: `File not found: ${resolvedPath}` } };
+                    return { status: 404, error: { code: -32009, message: `File not found: ${resolvedPath}` } };
                   }
                   const stat = fs.statSync(resolvedPath);
                   if (!stat.isFile()) {
-                    return { status: 400, error: { message: 'target is not a regular file' } };
+                    return { status: 400, error: { code: -32011, message: 'target is not a regular file' } };
                   }
-                  const source = fs.readFileSync(resolvedPath, 'utf-8');
-                  const version = crypto.createHash('sha256').update(source).digest('hex').slice(0, 16);
+                  const currentBytes = fs.readFileSync(resolvedPath);
+                  const source = currentBytes.toString('utf-8');
+                  const version = computeContentVersion(currentBytes);
                   if (!expectedVersion) {
-                    return { status: 409, error: { message: 'expectedVersion is required for existing files', version } };
+                    return { status: 409, error: { code: -32001, message: 'expectedVersion is required for existing files', data: { version } } };
                   }
                   if (expectedVersion !== version) {
-                    return { status: 409, error: { message: 'stale version: the file changed since it was read', version } };
+                    return { status: 409, error: { code: -32001, message: 'stale version: the file changed since it was read', data: { version } } };
                   }
                   const patchResult = patcher.applyPatch(source, patch);
                   if (!patchResult.success) {
-                    return { status: 400, error: { message: patchResult.error } };
+                    return { status: 400, error: { code: -32011, message: patchResult.error } };
                   }
                   const leak = checkSecretLeak(patchResult.code);
                   if (leak.hasLeak) {
@@ -1045,7 +1117,9 @@ export function tokensafeUi(options: TokensafeUiPluginOptions = {}): Plugin {
               case 'get_status': {
                 res.end(
                   JSON.stringify({
-                    result: { status: 'ready', version: '0.1.0' },
+                    jsonrpc: '2.0',
+                    id: payload.id ?? 1,
+                    result: { status: 'ready', version: PLUGIN_VERSION },
                   })
                 );
                 break;
@@ -1067,14 +1141,13 @@ export function tokensafeUi(options: TokensafeUiPluginOptions = {}): Plugin {
                 try {
                   if (readOnly) {
                     res.statusCode = 403;
-                    res.end(JSON.stringify({ error: 'read-only deployment: test_action is disabled' }));
+                    res.end(JSON.stringify({ jsonrpc: '2.0', id: payload.id ?? null, error: { code: -32601, message: 'read-only deployment: test_action is disabled' } }));
                     return;
                   }
                   if (!core.activeInstances.has(componentId)) {
                     const candidates = [
                       filePath,
                       path.join(server.config.root, 'src', `${componentId}.tsx`),
-                      path.join(server.config.root, 'src', 'OrderCheckout.tsx'),
                       path.join(server.config.root, 'src', 'App.tsx'),
                       path.join(server.config.root, 'src', 'main.ts'),
                     ].filter(Boolean);
@@ -1097,10 +1170,10 @@ export function tokensafeUi(options: TokensafeUiPluginOptions = {}): Plugin {
                   }
 
                   const testResult = await core.testAction(componentId, action, payload, { expect, assert });
-                  res.end(JSON.stringify({ result: testResult }));
+                  res.end(JSON.stringify({ jsonrpc: '2.0', id: payload.id ?? 1, result: testResult }));
                 } catch (err: any) {
                   res.statusCode = 500;
-                  res.end(JSON.stringify({ error: err.message }));
+                  res.end(JSON.stringify({ jsonrpc: '2.0', id: payload.id ?? null, error: { code: -32603, message: err.message } }));
                 }
                 break;
               }
@@ -1108,16 +1181,15 @@ export function tokensafeUi(options: TokensafeUiPluginOptions = {}): Plugin {
               case 'test_effect': {
                 if (readOnly) {
                   res.statusCode = 403;
-                  res.end(JSON.stringify({ error: 'read-only deployment: test_effect is disabled' }));
+                  res.end(JSON.stringify({ jsonrpc: '2.0', id: payload.id ?? null, error: { code: -32601, message: 'read-only deployment: test_effect is disabled' } }));
                   return;
                 }
-                const { componentId, effect, payload, filePath, timeoutMs, expectDispatched, expect } = (params || {}) as any;
+                const { componentId, effect, payload: effectPayload, filePath, timeoutMs, expectDispatched, expect } = (params || {}) as any;
                 try {
                   if (!core.activeInstances.has(componentId)) {
                     const candidates = [
                       filePath,
                       path.join(server.config.root, 'src', `${componentId}.tsx`),
-                      path.join(server.config.root, 'src', 'OrderCheckout.tsx'),
                       path.join(server.config.root, 'src', 'App.tsx'),
                       path.join(server.config.root, 'src', 'main.ts'),
                     ].filter(Boolean);
@@ -1140,15 +1212,15 @@ export function tokensafeUi(options: TokensafeUiPluginOptions = {}): Plugin {
                   }
 
                   const effectResult = await core.testEffect(componentId, effect, {
-                    payload,
+                    payload: effectPayload,
                     timeoutMs,
                     expectDispatched,
                     expect,
                   });
-                  res.end(JSON.stringify({ result: effectResult }));
+                  res.end(JSON.stringify({ jsonrpc: '2.0', id: payload.id ?? 1, result: effectResult }));
                 } catch (err: any) {
                   res.statusCode = 500;
-                  res.end(JSON.stringify({ error: err.message }));
+                  res.end(JSON.stringify({ jsonrpc: '2.0', id: payload.id ?? null, error: { code: -32603, message: err.message } }));
                 }
                 break;
               }
@@ -1156,7 +1228,7 @@ export function tokensafeUi(options: TokensafeUiPluginOptions = {}): Plugin {
               case 'reload_module': {
                 if (readOnly) {
                   res.statusCode = 403;
-                  res.end(JSON.stringify({ error: 'read-only deployment: reload_module is disabled' }));
+                  res.end(JSON.stringify({ jsonrpc: '2.0', id: payload.id ?? null, error: { code: -32601, message: 'read-only deployment: reload_module is disabled' } }));
                   return;
                 }
                 const { filePath, componentId } = (params || {}) as any;
@@ -1164,7 +1236,7 @@ export function tokensafeUi(options: TokensafeUiPluginOptions = {}): Plugin {
                   const resolvedPath = resolveProjectFile(String(filePath));
                   if (!resolvedPath) {
                     res.statusCode = 403;
-                    res.end(JSON.stringify({ error: 'path is outside the project root' }));
+                    res.end(JSON.stringify({ jsonrpc: '2.0', id: payload.id ?? null, error: { code: -32003, message: 'path is outside the project root' } }));
                     return;
                   }
                   const mod = server.moduleGraph.getModuleById(resolvedPath);
@@ -1172,32 +1244,24 @@ export function tokensafeUi(options: TokensafeUiPluginOptions = {}): Plugin {
                     server.moduleGraph.invalidateModule(mod);
                     server.reloadModule(mod);
                   }
-                  try {
-                    const freshMod = await server.ssrLoadModule(resolvedPath);
-                    for (const exp of Object.values(freshMod)) {
-                      if (typeof exp === 'function') {
-                        try {
-                          if (componentId) {
-                            core.hotReloadComponent(componentId, exp as any);
-                          } else {
-                            const inst = (exp as any)();
-                            if (inst && inst.id) {
-                              core.hotReloadComponent(inst.id, exp as any);
-                            }
-                          }
-                        } catch {}
+                  if (componentId) {
+                    try {
+                      const freshMod = await server.ssrLoadModule(resolvedPath);
+                      const targetFn = freshMod?.[componentId] ?? freshMod?.default;
+                      if (typeof targetFn === 'function') {
+                        core.hotReloadComponent(componentId, targetFn as any);
                       }
-                    }
-                  } catch {}
+                    } catch {}
+                  }
                 }
-                res.end(JSON.stringify({ result: { success: true } }));
+                res.end(JSON.stringify({ jsonrpc: '2.0', id: payload.id ?? 1, result: { success: true } }));
                 break;
               }
 
               case 'apply_patch': {
                 if (readOnly) {
                   res.statusCode = 403;
-                  res.end(JSON.stringify({ error: 'read-only deployment: apply_patch is disabled' }));
+                  res.end(JSON.stringify({ jsonrpc: '2.0', id: payload.id ?? null, error: { code: -32601, message: 'read-only deployment: apply_patch is disabled' } }));
                   return;
                 }
                 const { filePath, patch } = params as {
@@ -1212,33 +1276,34 @@ export function tokensafeUi(options: TokensafeUiPluginOptions = {}): Plugin {
                 const resolvedPath = resolveProjectFile(String(filePath));
                 if (!resolvedPath) {
                   res.statusCode = 403;
-                  res.end(JSON.stringify({ error: 'path is outside the project root' }));
+                  res.end(JSON.stringify({ jsonrpc: '2.0', id: payload.id ?? null, error: { code: -32003, message: 'path is outside the project root' } }));
                   return;
                 }
 
-                const patchOutcome = withFileLockSync(resolvedPath, () => {
+                const patchOutcome = await withFileLock(resolvedPath, () => {
                   if (!fs.existsSync(resolvedPath)) {
-                    return { status: 404, body: { error: `File not found: ${resolvedPath}` } };
+                    return { status: 404, body: { jsonrpc: '2.0', id: payload.id ?? null, error: { code: -32009, message: `File not found: ${resolvedPath}` } } };
                   }
                   const stat = fs.statSync(resolvedPath);
                   if (!stat.isFile()) {
-                    return { status: 400, body: { error: 'target is not a regular file' } };
+                    return { status: 400, body: { jsonrpc: '2.0', id: payload.id ?? null, error: { code: -32011, message: 'target is not a regular file' } } };
                   }
-                  const source = fs.readFileSync(resolvedPath, 'utf-8');
-                  const version = crypto.createHash('sha256').update(source).digest('hex').slice(0, 16);
+                  const currentBytes = fs.readFileSync(resolvedPath);
+                  const source = currentBytes.toString('utf-8');
+                  const version = computeContentVersion(currentBytes);
                   if (!expectedVersion) {
-                    return { status: 409, body: { error: 'expectedVersion is required for existing files', version } };
+                    return { status: 409, body: { jsonrpc: '2.0', id: payload.id ?? null, error: { code: -32001, message: 'expectedVersion is required for existing files', data: { version } } } };
                   }
                   if (expectedVersion !== version) {
-                    return { status: 409, body: { error: 'stale version: the file changed since it was read', version } };
+                    return { status: 409, body: { jsonrpc: '2.0', id: payload.id ?? null, error: { code: -32001, message: 'stale version: the file changed since it was read', data: { version } } } };
                   }
                   const patchResult = patcher.applyPatch(source, patch);
                   if (!patchResult.success) {
-                    return { status: 400, body: { error: patchResult.error } };
+                    return { status: 400, body: { jsonrpc: '2.0', id: payload.id ?? null, error: { code: -32011, message: patchResult.error } } };
                   }
                   const leak = checkSecretLeak(patchResult.code);
                   if (leak.hasLeak) {
-                    return { status: 403, body: { error: `SECURITY_VIOLATION: ${leak.reason}` } };
+                    return { status: 403, body: { jsonrpc: '2.0', id: payload.id ?? null, error: { code: -32003, message: `SECURITY_VIOLATION: ${leak.reason}` } } };
                   }
                   writeFileAtomic(resolvedPath, patchResult.code, stat.mode & 0o777);
                   return { status: 200, ok: true };
@@ -1282,13 +1347,23 @@ export function tokensafeUi(options: TokensafeUiPluginOptions = {}): Plugin {
               default: {
                 res.statusCode = 400;
                 res.end(
-                  JSON.stringify({ error: `Unknown method: ${method}` })
+                  JSON.stringify({
+                    jsonrpc: '2.0',
+                    id: payload.id ?? null,
+                    error: { code: -32601, message: `Unknown method: ${method}` },
+                  })
                 );
               }
             }
           } catch (err: any) {
             res.statusCode = 500;
-            res.end(JSON.stringify({ error: err.message }));
+            res.end(
+              JSON.stringify({
+                jsonrpc: '2.0',
+                id: null,
+                error: { code: -32603, message: err.message },
+              })
+            );
           }
         });
       };
@@ -1312,7 +1387,7 @@ export function tokensafeUi(options: TokensafeUiPluginOptions = {}): Plugin {
         const scheme = server.config?.server?.https ? 'https' : 'http';
         writeRuntimeDescriptor(rootDir, {
           name: 'tokensafe-ui',
-          version: '0.1.19',
+          version: PLUGIN_VERSION,
           url: `${scheme}://${boundHost}:${port}/__oumv/rpc`,
           sessionToken,
           // Canonical name (wire 1.11.0); the legacy field stays for one MINOR.

@@ -105,13 +105,14 @@ export function atomicApplySourceEdit(
     }
 
     const base = path.basename(targetFilePath);
-    const backupDir = ensureBackupDir(getOutOfRepoMcpBackupDir(targetFilePath));
-    const unique = `${Date.now()}.${process.pid}.${crypto.randomBytes(6).toString('hex')}`;
-    const backupPath = path.join(backupDir, `${base}.${unique}.bak`);
+    let backupPath: string | undefined;
 
     try {
       // 1. Create restrictive (0o600) backup of current file inside 0o700 dir
       if (options.createBackup) {
+        const backupDir = ensureBackupDir(getOutOfRepoMcpBackupDir(targetFilePath));
+        const unique = `${Date.now()}.${process.pid}.${crypto.randomBytes(6).toString('hex')}`;
+        backupPath = path.join(backupDir, `${base}.${unique}.bak`);
         writeFileAtomic(backupPath, currentBytes, 0o600);
       }
 
@@ -133,12 +134,12 @@ export function atomicApplySourceEdit(
         success: true,
         filePath: targetFilePath,
         version: newVersion,
-        backupPath: options.createBackup ? backupPath : undefined,
-        message: `Successfully applied atomic source edit with verified syntax and types.`,
+        backupPath,
+        message: `Successfully applied atomic source edit with verified syntax.`,
       };
     } catch (err: any) {
       // Rollback: restore original file atomically from backup if written
-      if (options.createBackup && fs.existsSync(backupPath)) {
+      if (options.createBackup && backupPath && fs.existsSync(backupPath)) {
         try {
           writeFileAtomic(targetFilePath, currentBytes, existingMode);
         } catch {}

@@ -2,7 +2,6 @@ import type { ViteDevServer } from 'vite';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 import * as parser from '@babel/parser';
 import { buildCommandAllowed } from './build-allowlist.js';
@@ -10,8 +9,6 @@ import { scanSourceForComponents } from '@tokensafe-ui/oumv/static';
 import type { StaticDiscoveryResult } from '@tokensafe-ui/oumv/static';
 import { createReactOumvController, type FrontendRuntimeProfile } from './react-rpc.js';
 import { getCanonicalWorkspaceRoot } from './runtime-store.js';
-import { applyEditBatch } from './batch-edit.js';
-import { applyPatchHunks, type PatchHunkInput } from './patch-hunks.js';
 import { isReadOnlyAbsentMethod } from './read-only.js';
 
 const loadMcpTools = () => import('@tokensafe-ui/mcp');
@@ -146,10 +143,6 @@ function walkSourceFiles(dir: string, out: string[] = []): string[] {
     if (SOURCE_EXTENSIONS.has(ext)) out.push(path.join(dir, entry.name));
   }
   return out;
-}
-
-function sha256(content: string): string {
-  return 'sha256:' + crypto.createHash('sha256').update(content, 'utf-8').digest('hex');
 }
 
 function lineCount(content: string): number {
@@ -388,27 +381,6 @@ export function validateVueSource(filePath: string, source: string): void {
   } catch (err: any) {
     throw new Error(`SYNTAX_ERROR: pre-flight parse failed: ${err.message}`);
   }
-}
-
-interface Hunk {
-  target: string;
-  replacement: string;
-  startLine?: number;
-  endLine?: number;
-  replaceAll?: boolean;
-}
-
-function applyHunksToSource(source: string, hunks: Hunk[]): { source: string; hunksApplied: number } {
-  // Wire 1.7.0: one matcher for every frontend runtime — hunk windows plus the
-  // actionable -32009 `occurrences`/`nearest` + `suggestedWindow` data.
-  const applied = applyPatchHunks(source, hunks as PatchHunkInput[]);
-  if (!applied.ok) {
-    const err: any = new Error(applied.message);
-    err.rpcCode = applied.code;
-    err.rpcData = applied.data;
-    throw err;
-  }
-  return { source: applied.text, hunksApplied: hunks.length };
 }
 
 export function createVueOumvController(options: VueRpcOptions) {

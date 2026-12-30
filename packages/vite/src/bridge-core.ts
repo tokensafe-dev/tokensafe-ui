@@ -705,7 +705,7 @@ ${options.extraFunctions || ''}
         childList: true,
         subtree: true,
         attributes: true,
-        attributeFilter: ['disabled', 'hidden', 'aria-disabled', 'aria-expanded', 'aria-hidden', 'value', 'class'],
+        attributeFilter: ['disabled', 'hidden', 'aria-disabled', 'aria-expanded', 'aria-hidden', 'value'],
       });
       sendSnapshot();
     };
@@ -720,18 +720,24 @@ ${options.extraFunctions || ''}
       root.querySelector('[data-testid="' + CSS.escape(target) + '"]') ||
       document.getElementById(target);
     if (byAttr) return byAttr;
-    var surface = collectInteractiveSurface();
-    var match = surface.find(function (item) { return item.id === target || (item.label && item.label.toLowerCase() === target.toLowerCase()); });
-    if (match) {
-      var candidates = root.querySelectorAll('button, input, select, textarea, a[href], [role], [data-agent-id], [data-testid]');
-      for (var i = 0; i < candidates.length; i++) {
-        var el = candidates[i];
-        if (!isVisibleElement(el)) continue;
-        if (resolveElementId(el, i) === match.id) return el;
-        var txt = (el.getAttribute('aria-label') || el.textContent || '').replace(/\\s+/g, ' ').trim();
-        if (txt && txt.toLowerCase() === target.toLowerCase()) return el;
+    var targetLower = String(target).toLowerCase();
+    var selector = 'button, input, select, textarea, a[href], [role="button"], [role="tab"], [role="link"], [role="checkbox"], [role="switch"], [role], [data-agent-id], [data-testid]';
+    var candidates = root.querySelectorAll(selector);
+    var seenIds = new Set();
+    var labelMatch = null;
+    for (var i = 0; i < candidates.length; i++) {
+      var el = candidates[i];
+      if (!isVisibleElement(el)) continue;
+      var id = resolveElementId(el, i);
+      if (seenIds.has(id)) id = id + '_' + i;
+      seenIds.add(id);
+      if (id === target) return el;
+      if (!labelMatch) {
+        var txt = (el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.getAttribute('title') || el.textContent || '').replace(/\\s+/g, ' ').trim();
+        if (txt && txt.toLowerCase() === targetLower) labelMatch = el;
       }
     }
+    if (labelMatch) return labelMatch;
     try { return root.querySelector(target); } catch (e) { return null; }
   };
 
