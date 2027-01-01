@@ -481,7 +481,7 @@ Only `tokensafe-ui` and `create-tokensafe-ui` are published to npm; the `@tokens
 
 ### Current status
 
-Shipped and certified in this repository (release `v0.5.36`, 2026-12):
+Shipped and certified in this repository (release `v0.5.37`, 2027-01):
 
 - Vite dev-server bridge with OUMV `1.11.0` (HTTP + SSE + WebSocket), session tokens and the discovery descriptor, for React 18/19, Vue 3, Solid and Angular via Vite/Analog — each Level 3, 87/87, read-only 46/46.
 - Angular CLI `tokensafe-ui:dev-server` builder — Level 3, 87/87 on `ng serve`.
