@@ -38,6 +38,8 @@ export interface BatchItem {
   replacement?: string;
   source?: string;
   hunks?: BatchHunk[];
+  symbol?: string;
+  renameTo?: string;
 }
 
 export interface BatchEditRecord {
@@ -121,6 +123,18 @@ function prepareBatchTargets(options: BatchEditOptions):
         },
       };
     }
+    const scoped = item.symbol ? 'symbol' : item.hunks?.length ? 'hunks' : item.renameTo ? 'renameTo' : '';
+    if (scoped && mode === 'replace') {
+      return {
+        ok: false,
+        outcome: {
+          ok: false,
+          code: ERR_INVALID_PARAMS,
+          message: `INVALID_PARAMS: mode is required when ${scoped} is present`,
+          data: { reason: `mode_required_with_${scoped === 'renameTo' ? 'rename_to' : scoped}`, editIndex: i, path: relPath },
+        },
+      };
+    }
     let absolute: string;
     try {
       absolute = resolvePath(relPath);
@@ -145,11 +159,10 @@ function prepareBatchTargets(options: BatchEditOptions):
   return { ok: true, targets };
 }
 
-function executeBatchCore(
-  rootDir: string,
+function stageBatch(
   targets: PreparedBatchTarget[],
   syntaxCheck: (text: string, relPath: string, absolute: string) => void
-): BatchEditOutcome {
+): { ok: true; staged: StagedItem[] } | Extract<BatchEditOutcome, { ok: false }> {
     const staged: StagedItem[] = [];
     for (const entry of targets) {
       const { item, relPath, absolute, mode, index: editIndex } = entry;
@@ -291,16 +304,30 @@ function executeBatchCore(
       });
     }
 
+    return { ok: true, staged };
+}
+
+function stagedBytes(item: StagedItem): Buffer {
+  const { previous } = item;
+  const hadBom = Boolean(
+    item.existed && previous && previous.length >= 3 && previous[0] === 0xef && previous[1] === 0xbb && previous[2] === 0xbf
+  );
+  return Buffer.from(hadBom && !item.text.startsWith('\uFEFF') ? `\uFEFF${item.text}` : item.text, 'utf-8');
+}
+
+function executeBatchCore(
+  rootDir: string,
+  targets: PreparedBatchTarget[],
+  syntaxCheck: (text: string, relPath: string, absolute: string) => void
+): BatchEditOutcome {
+    const stage = stageBatch(targets, syntaxCheck);
+    if (!stage.ok) return stage;
+    const { staged } = stage;
     const written: StagedItem[] = [];
     const results: BatchEditRecord[] = [];
     try {
       for (const item of staged) {
-        const hadBom = Boolean(
-          item.existed && item.previous && item.previous.length >= 3 &&
-          item.previous[0] === 0xef && item.previous[1] === 0xbb && item.previous[2] === 0xbf
-        );
-        const outText = hadBom && !item.text.startsWith('\uFEFF') ? `\uFEFF${item.text}` : item.text;
-        const buf = Buffer.from(outText, 'utf-8');
+        const buf = stagedBytes(item);
         writeFileAtomic(item.absolute, buf, item.previousMode);
         written.push(item);
         results.push({
@@ -325,6 +352,37 @@ function executeBatchCore(
     }
 
     return { ok: true, result: { status: 'APPLIED', edits: results } };
+}
+
+export interface BatchPreviewRecord {
+  path: string;
+  mode: StagedItem['mode'];
+  unchanged: boolean;
+  currentVersion?: string;
+  newVersion: string;
+}
+
+/** Stages the batch exactly as an apply would and reports the result without writing it. */
+export function previewEditBatch(
+  options: BatchEditOptions
+): { ok: true; edits: BatchPreviewRecord[] } | Extract<BatchEditOutcome, { ok: false }> {
+  const prepared = prepareBatchTargets(options);
+  if (!prepared.ok) return prepared.outcome as Extract<BatchEditOutcome, { ok: false }>;
+  const stage = stageBatch(prepared.targets, options.syntaxCheck);
+  if (!stage.ok) return stage;
+  return {
+    ok: true,
+    edits: stage.staged.map((item) => {
+      const bytes = stagedBytes(item);
+      return {
+        path: item.relPath,
+        mode: item.mode,
+        unchanged: item.previous !== null && bytes.equals(item.previous),
+        ...(item.previous ? { currentVersion: computeContentVersion(item.previous) } : {}),
+        newVersion: computeContentVersion(bytes),
+      };
+    }),
+  };
 }
 
 export function applyEditBatch(options: BatchEditOptions): BatchEditOutcome {

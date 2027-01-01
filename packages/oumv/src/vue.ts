@@ -3,6 +3,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import * as parser from '@babel/parser';
 import { validateWorkspacePath, atomicApplySourceEdit, checkSecretLeak, withFileLockSync, writeFileAtomic } from '@tokensafe-ui/mcp';
+import { registryImpact } from './impact.js';
 
 export interface VueComponentDefinition {
   id: string;
@@ -345,13 +346,7 @@ export function createVueAdapter(config: VueAdapterConfig = {}) {
         if (!comp) {
           throw new VueProtocolError(ERR_RESOURCE_NOT_FOUND, `RESOURCE_NOT_FOUND: '${targetId}' is not registered`, { target: targetId });
         }
-        const directlyAffected = comp.dependents || [];
-        const indirectlyAffected: string[] = [];
-        for (const depId of directlyAffected) {
-          for (const d of componentRegistry.get(depId)?.dependents || []) {
-            if (!directlyAffected.includes(d) && !indirectlyAffected.includes(d)) indirectlyAffected.push(d);
-          }
-        }
+        const { directlyAffected, indirectlyAffected, known } = registryImpact(componentRegistry, targetId);
         return {
           query: 'impact',
           target: targetId,
@@ -360,11 +355,13 @@ export function createVueAdapter(config: VueAdapterConfig = {}) {
             affectedSymbols: directlyAffected.map((id) => ({ symbol: id, reason: 'dependent' })),
             directlyAffected,
             indirectlyAffected,
-            breakingRisk: directlyAffected.length === 0 ? 'low' : directlyAffected.length <= 3 ? 'medium' : 'high',
+            breakingRisk: directlyAffected.length === 0 ? (known ? 'low' : 'unknown') : directlyAffected.length <= 3 ? 'medium' : 'high',
             summary:
               directlyAffected.length > 0
                 ? `Modify with care: affects ${directlyAffected.join(', ')}`
-                : 'Safe: isolated component with 0 dependents',
+                : known
+                  ? 'Safe: isolated component with 0 dependents'
+                  : `Unknown: no dependents were declared for '${targetId}'. Check its usages before editing.`,
             observed: true,
             evidence: { provenance: 'contract', sourceAdapter: 'tokensafe-ui-vue', confidence: 'confirmed' },
           },

@@ -55,6 +55,17 @@ describe('Component Dependency Graph & Impact Analysis', () => {
     expect(impact.recommendation).toContain("Editing 'avatarUrl' directly impacts: [user-profile]");
   });
 
+  it('does not call an unknown target safe', () => {
+    UserProfile();
+
+    const impact = buildDependencyGraph().analyzeImpact('avatarUlr');
+
+    expect(impact.directlyAffected).toEqual([]);
+    expect(impact.safeComponents).toEqual([]);
+    expect(impact.recommendation).toMatch(/^Unknown/);
+    expect(impact.recommendation).not.toMatch(/safe/i);
+  });
+
   it('traces runtime causality and explains state mutations', () => {
     const userInstance = UserProfile();
     userInstance.emit.updateAvatar('/new-avatar.png');

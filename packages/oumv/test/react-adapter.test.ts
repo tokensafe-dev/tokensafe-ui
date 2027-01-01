@@ -167,6 +167,31 @@ export function Counter() {
     expect(graph.yaml).toContain('component: button');
   });
 
+  it('does not call a component safe when nobody declared its dependents', async () => {
+    const adapter = createReactAdapter({
+      projectRoot: tmpDir,
+      components: {
+        declared: { id: 'declared', name: 'Declared', dependents: [] },
+        undeclared: { id: 'undeclared', name: 'Undeclared' },
+        a: { id: 'a', name: 'A', dependents: ['b'] },
+        b: { id: 'b', name: 'B', dependents: ['c'] },
+        c: { id: 'c', name: 'C', dependents: ['d'] },
+        d: { id: 'd', name: 'D' },
+      },
+    });
+
+    for (const target of ['undeclared', 'missing']) {
+      const impact = await adapter.understand({ query: 'impact', target });
+      expect(impact.recommendation).toMatch(/^Unknown/);
+      expect(impact.safeComponents).toEqual([]);
+    }
+    expect((await adapter.understand({ query: 'impact', target: 'declared' })).recommendation).toMatch(/^Safe/);
+
+    const chain = await adapter.understand({ query: 'impact', target: 'a' });
+    expect(chain.indirectlyAffected).toEqual(['c', 'd']);
+    expect(chain.safeComponents).not.toContain('d');
+  });
+
   it('enforces OCC tokens and catches JSX syntax errors during applyEdit', async () => {
     const adapter = createReactAdapter({ projectRoot: tmpDir });
 

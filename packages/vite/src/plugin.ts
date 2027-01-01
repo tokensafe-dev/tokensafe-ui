@@ -1025,7 +1025,18 @@ export function tokensafeUi(options: TokensafeUiPluginOptions = {}): Plugin {
                 const actionName = params?.action;
                 const actionPayload = params?.payload;
                 try {
-                  const testResult = await core.testAction(targetId, actionName, actionPayload);
+                  const expected = params?.expect && typeof params.expect === 'object' ? params.expect : {};
+                  const testResult: any = await core.testAction(targetId, actionName, actionPayload, { expect: expected.state });
+                  if (Object.keys(expected).length > 0) {
+                    const mismatch = testResult.assertionMismatch;
+                    // An in-memory action has state and no response: only `expect.state` can be evaluated.
+                    const evaluated = testResult.status === 'passed' && Object.keys(expected).every((key) => key === 'state');
+                    testResult.assertionStatus = mismatch ? 'failed' : evaluated ? 'passed' : 'not_checked';
+                    if (mismatch) {
+                      const { key, ...detail } = mismatch;
+                      testResult.assertionMismatches = [{ path: `state.${key}`, op: 'eq', ...detail }];
+                    }
+                  }
                   res.end(
                     JSON.stringify({
                       jsonrpc: '2.0',

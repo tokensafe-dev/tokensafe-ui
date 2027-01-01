@@ -3,6 +3,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import * as parser from '@babel/parser';
 import { validateWorkspacePath, atomicApplySourceEdit } from '@tokensafe-ui/mcp';
+import { registryImpact } from './impact.js';
 
 export interface ReactComponentDefinition {
   id: string;
@@ -807,24 +808,9 @@ export function createReactAdapter(config: ReactAdapterConfig = {}) {
       const targetId = params.target || '';
 
       if (params.query === 'impact') {
-        const comp = componentRegistry.get(targetId);
-        const directlyAffected = comp?.dependents || [];
-        const indirectlyAffected: string[] = [];
-
-        for (const depId of directlyAffected) {
-          const parent = componentRegistry.get(depId);
-          if (parent?.dependents) {
-            for (const d of parent.dependents) {
-              if (!directlyAffected.includes(d) && !indirectlyAffected.includes(d)) {
-                indirectlyAffected.push(d);
-              }
-            }
-          }
-        }
-
-        const safeComponents = Array.from(componentRegistry.keys()).filter(
-          (id) => id !== targetId && !directlyAffected.includes(id) && !indirectlyAffected.includes(id)
-        );
+        const { directlyAffected, indirectlyAffected, known } = registryImpact(componentRegistry, targetId);
+        const affected = new Set([targetId, ...directlyAffected, ...indirectlyAffected]);
+        const safeComponents = known ? Array.from(componentRegistry.keys()).filter((id) => !affected.has(id)) : [];
 
         return {
           target: targetId,
@@ -834,7 +820,9 @@ export function createReactAdapter(config: ReactAdapterConfig = {}) {
           blastRadiusDepth: directlyAffected.length > 0 ? 1 : 0,
           recommendation: directlyAffected.length > 0
             ? `Modify with care: affects ${directlyAffected.join(', ')}`
-            : `Safe: isolated component with 0 dependents`,
+            : known
+              ? `Safe: isolated component with 0 dependents`
+              : `Unknown: ${componentRegistry.has(targetId) ? 'no dependents were declared for' : 'no component is registered as'} '${targetId}'. Check its usages before editing.`,
         };
       }
 

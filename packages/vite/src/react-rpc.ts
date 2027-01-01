@@ -28,12 +28,13 @@ import {
   resolveWorkspacePath,
   withFileLock,
 } from './oumv-contract.js';
-import { applyEditBatchAsync } from './batch-edit.js';
+import { applyEditBatchAsync, previewEditBatch } from './batch-edit.js';
 import { applyPatchHunks } from './patch-hunks.js';
 import { isReadOnlyAbsentMethod } from './read-only.js';
 import { SOLID_PACKAGE_NAME } from './solid-bridge.js';
 import { scanAngularProject } from './angular-scan.js';
 import { idempotencyFingerprint, resolveIdempotentReplay } from './idempotency.js';
+import { buildImportGraph, importersOfFiles } from './import-graph.js';
 
 function readSidecarContracts(rootDir: string, sourceAdapter: string): OumvContractRecord[] {
   const candidateFiles = [
@@ -354,62 +355,6 @@ function isMinifiedJsFile(filePath: string, source?: string): boolean {
   }
 }
 
-function collectSourceFiles(dir: string, out: string[] = []): string[] {
-  if (!fs.existsSync(dir)) return out;
-  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-    if (entry.name.startsWith('.') || STATIC_SKIP_DIRS.has(entry.name)) {
-      continue;
-    }
-    const full = path.join(dir, entry.name);
-    if (entry.isDirectory()) {
-      collectSourceFiles(full, out);
-    } else if (entry.isFile() && /\.(tsx|jsx|ts|js)$/.test(entry.name)) {
-      if (isMinifiedJsFile(full)) continue;
-      out.push(full);
-    }
-  }
-  return out;
-}
-
-function buildImportDependencyMap(rootDir: string): Map<string, string[]> {
-  const files = collectSourceFiles(path.join(rootDir, 'src'));
-  const importersOf = new Map<string, string[]>();
-
-  for (const file of files) {
-    const relFromRoot = path.relative(rootDir, file).replace(/\\/g, '/');
-    let src = '';
-    try {
-      src = fs.readFileSync(file, 'utf-8');
-    } catch {
-      continue;
-    }
-    const importRegex = /from\s+['"](\.[^'"]+)['"]/g;
-    let m: RegExpExecArray | null;
-    while ((m = importRegex.exec(src)) !== null) {
-      const spec = m[1];
-      const base = path.resolve(path.dirname(file), spec);
-      const candidates = [
-        base,
-        `${base}.tsx`,
-        `${base}.ts`,
-        `${base}.jsx`,
-        `${base}.js`,
-        path.join(base, 'index.tsx'),
-        path.join(base, 'index.ts'),
-      ];
-      const target = candidates.find((c) => fs.existsSync(c) && fs.statSync(c).isFile());
-      if (target) {
-        const relTarget = path.relative(rootDir, target).replace(/\\/g, '/');
-        const list = importersOf.get(relTarget) || [];
-        if (!list.includes(relFromRoot)) list.push(relFromRoot);
-        importersOf.set(relTarget, list);
-      }
-    }
-  }
-
-  return importersOf;
-}
-
 function replaceLinesAt(source: string, startLine: number, endLine: number, replacement: string): string {
   const lines = source.split('\n');
   const before = lines.slice(0, startLine - 1);
@@ -623,6 +568,123 @@ export function createReactOumvController(options: ReactRpcOptions) {
     if (profile.validateSource) return profile.validateSource(filePath, source);
     parser.parse(source, { sourceType: 'unambiguous', plugins: ['typescript', 'jsx'] });
   };
+  type EditRefusal = { ok: false; code: number; message: string; data?: Record<string, unknown> };
+  /** The bytes a content edit writes. applyEdit and previewEdit share it, so a preview cannot drift from the edit. */
+  const renderEdit = (
+    mode: string,
+    edit: any,
+    resolved: string,
+    relPath: string,
+    currentBytes: Buffer
+  ): { ok: true; bytes: Buffer; syntaxChecked: boolean; relocated?: unknown[] } | EditRefusal => {
+    const invalid = (reason: string, message: string): EditRefusal => ({
+      ok: false,
+      code: ERR_VALIDATION_FAILED,
+      message: `VALIDATION_FAILED: ${message}`,
+      data: { reason },
+    });
+    const replacement = edit?.replacement ?? edit?.source;
+    const symbol = String(edit?.symbol || '').trim();
+    const hunks: any[] = Array.isArray(edit?.hunks) ? edit.hunks : [];
+    if (mode === 'patch' && hunks.length === 0) return invalid('hunks_required', 'hunks is required for mode=patch');
+    if (mode === 'symbol' && !symbol) return invalid('symbol_required', 'symbol is required for mode=symbol');
+    if (mode !== 'patch' && (typeof replacement !== 'string' || (replacement.length === 0 && mode !== 'replace'))) {
+      return { ok: false, code: ERR_INVALID_PARAMS, message: `replacement is required for mode=${mode}` };
+    }
+
+    let text = String(replacement ?? '');
+    let relocated: unknown[] | undefined;
+    if (mode === 'patch' || mode === 'symbol') {
+      let current: string;
+      try {
+        current = decodeUtf8Fatal(currentBytes);
+      } catch {
+        return invalid('invalid_utf8', `file is not valid UTF-8: ${relPath}`);
+      }
+      if (mode === 'patch') {
+        const patched = applyPatchHunks(current, hunks);
+        if (!patched.ok) return patched;
+        text = patched.text;
+        relocated = patched.relocated;
+      } else {
+        const range = extractSymbol(current, symbol);
+        if (!range) {
+          const available = listSymbolNames(current, 25);
+          const hint = available.length ? ` (available: ${available.join(', ')})` : '';
+          return {
+            ok: false,
+            code: ERR_RESOURCE_NOT_FOUND,
+            message: `RESOURCE_NOT_FOUND: symbol ${JSON.stringify(symbol)} not found${hint}`,
+            ...(available.length ? { data: { availableSymbols: available } } : {}),
+          };
+        }
+        text = replaceLinesAt(current, range.startLine, range.endLine, text);
+      }
+    }
+
+    const leak = checkSecretLeak(text);
+    if (leak.hasLeak) {
+      return { ok: false, code: ERR_SECURITY, message: `SECURITY_VIOLATION: ${leak.reason}`, data: { reason: 'secret_leak' } };
+    }
+    const syntaxChecked = mode !== 'replace' || /\.(tsx?|jsx?)$/.test(resolved);
+    if (syntaxChecked) {
+      try {
+        validateSource(resolved, text);
+      } catch (err: any) {
+        return { ok: false, code: ERR_SYNTAX, message: `SYNTAX_ERROR: pre-flight parse failed: ${err?.message ?? err}` };
+      }
+    }
+    const hadBom = currentBytes.length >= 3 && currentBytes[0] === 0xef && currentBytes[1] === 0xbb && currentBytes[2] === 0xbf;
+    return {
+      ok: true,
+      bytes: Buffer.from(hadBom && !text.startsWith('\uFEFF') ? `\uFEFF${text}` : text, 'utf-8'),
+      syntaxChecked,
+      ...(relocated ? { relocated } : {}),
+    };
+  };
+  /** Request guards of delete/rename; `target` is the resolved rename destination. */
+  const checkRemoval = (mode: 'delete' | 'rename', edit: any, resolved: string): { ok: true; target?: string } | EditRefusal => {
+    const renameTo = String(edit?.renameTo || '').trim();
+    if (mode === 'rename' && !renameTo) {
+      return {
+        ok: false,
+        code: ERR_VALIDATION_FAILED,
+        message: 'VALIDATION_FAILED: renameTo is required for mode=rename',
+        data: { reason: 'rename_to_required' },
+      };
+    }
+    const replacement = edit?.replacement ?? edit?.source;
+    if (replacement !== undefined && String(replacement) !== '') {
+      return {
+        ok: false,
+        code: ERR_VALIDATION_FAILED,
+        message: `VALIDATION_FAILED: replacement must be omitted for mode=${mode}`,
+        data: { reason: 'replacement_forbidden' },
+      };
+    }
+    if (mode === 'delete') return { ok: true };
+    let target: string;
+    try {
+      target = validateProjectPath(renameTo, rootDir);
+    } catch (err: any) {
+      return { ok: false, code: ERR_SECURITY, message: err.message };
+    }
+    if (target === resolved) {
+      return {
+        ok: false,
+        code: ERR_CONFLICT,
+        message: 'CONFLICT_DETECTED: rename target equals source path',
+        data: { reason: 'target_exists' },
+      };
+    }
+    return { ok: true, target };
+  };
+  const batchOptions = (edits: unknown[]) => ({
+    rootDir,
+    edits,
+    resolvePath: (rel: string) => validateProjectPath(rel, rootDir),
+    syntaxCheck: (text: string, _rel: string, absolute: string) => validateSource(absolute, text),
+  });
   // Wire 1.7.0 `mutate.inlineVerify`: the dispatch path exists when a DevServer WS
   // Wire 1.8.0: the capability is advertised per handshake, and only while a page
   // is actually attached — a bridge that exists but has no page cannot answer the
@@ -867,6 +929,12 @@ export function createReactOumvController(options: ReactRpcOptions) {
     return out;
   };
 
+  /** The bridge dispatches an event and sees no response or full state, so `expect` cannot be evaluated here. */
+  const uncheckedExpect = (...expectations: unknown[]): { assertionStatus?: 'not_checked' } =>
+    expectations.some((expect) => expect && typeof expect === 'object' && Object.keys(expect).length > 0)
+      ? { assertionStatus: 'not_checked' }
+      : {};
+
   /**
    * Wire 1.7.0: the oumv/verify implementation, shared by the `oumv/verify`
    * method and `applyEdit.verify`. A failure is an error value, never a thrown
@@ -881,7 +949,7 @@ export function createReactOumvController(options: ReactRpcOptions) {
     }
 
     if (steps.length > 0) {
-      const results: Array<{ target: string; action: string; statusCode: number; status: string; responseBody: unknown }> = [];
+      const results: Array<{ target: string; action: string; statusCode: number; status: string; responseBody: unknown; assertionStatus?: string }> = [];
       let total = 0;
       let lastTelemetry: Record<string, unknown> | undefined;
       for (const step of steps) {
@@ -904,6 +972,7 @@ export function createReactOumvController(options: ReactRpcOptions) {
           statusCode: stepRes.status === 'failed' ? 500 : 200,
           status: stepRes.status === 'failed' ? 'failed' : 'passed',
           responseBody: stepRes.diff ?? {},
+          ...uncheckedExpect(step?.expect),
         });
       }
       const last = results[results.length - 1];
@@ -911,10 +980,12 @@ export function createReactOumvController(options: ReactRpcOptions) {
       // `passed` for a scenario with a failed step claimed a verification that
       // never happened (Go/Vue already answer the failed status).
       const failedStep = results.find((step) => step.status !== 'passed');
+      const unchecked = uncheckedExpect(params?.expect, ...steps.map((step: any) => step?.expect));
       return {
         ok: true,
         result: {
           status: failedStep ? 'failed' : 'passed',
+          ...unchecked,
           target: target || last.target,
           statusCode: last.statusCode,
           steps: results,
@@ -927,7 +998,7 @@ export function createReactOumvController(options: ReactRpcOptions) {
               ...results.map((step) => `${step.target}:${step.action}`),
               'ordered browser-bridge dispatch',
             ],
-            notExecuted: ['native OS events', 'real network'],
+            notExecuted: ['native OS events', 'real network', ...(unchecked.assertionStatus ? ['expect assertions'] : [])],
             notSupported: ['multi-tab coordination'],
           },
           ...(lastTelemetry ? { browserTelemetry: lastTelemetry } : {}),
@@ -949,10 +1020,12 @@ export function createReactOumvController(options: ReactRpcOptions) {
     const actionMs = Number(verifyRes.latency?.actionMs ?? 0);
     const domMs = Number(Math.max(0, totalMs - actionMs).toFixed(2));
     const browserTelemetry = pickBrowserTelemetry(verifyRes.browserTelemetry);
+    const unchecked = uncheckedExpect(params?.expect);
     return {
       ok: true,
       result: {
         status: 'passed',
+        ...unchecked,
         target: verifyRes.target || target,
         componentId: params?.componentId || verifyRes.target || target,
         action: verifyRes.action || action,
@@ -969,7 +1042,7 @@ export function createReactOumvController(options: ReactRpcOptions) {
         scope: {
           dispatch: 'browser',
           checked: [`${target}:${action}`, 'browser bridge dispatch (synthetic events)'],
-          notExecuted: ['native OS events', 'real network'],
+          notExecuted: ['native OS events', 'real network', ...(unchecked.assertionStatus ? ['expect assertions'] : [])],
           notSupported: ['multi-tab coordination'],
         },
         latency: verifyRes.latency,
@@ -2191,41 +2264,66 @@ function digestIgnoredPatterns(rootDir: string): {
       const understandRespond = (payload: any) => rpcSuccess(id, { ...payload, workspaceVersion: understandWorkspaceVersion });
         const query = String(params?.query || 'causality');
         const target = String(params?.target || params?.componentId || '').trim();
-        const importersOf = buildImportDependencyMap(rootDir);
+        const graph = buildImportGraph(rootDir, {
+          skipDir: (dir) =>
+            STATIC_SKIP_DIRS.has(path.basename(dir)) &&
+            // `src/build` is source; only at the top level is it output.
+            (path.basename(dir) === 'node_modules' || !path.relative(rootDir, dir).startsWith(`src${path.sep}`)),
+          skipFile: (file) => isMinifiedJsFile(file),
+        });
         const staticRes = scanStatic(rootDir);
         const contracts = getMergedContracts();
 
         if (query === 'impact') {
-          const cleanName = target.replace(/^frontend\.component:/, '');
-          const matchedComp = staticRes.components.find(
-            (c) => c.name === cleanName || c.id === target || c.filePath === target
+          const cleanName = target.replace(/^(?:frontend\.)?component:/, '');
+          const targetPath = cleanName.split('#')[0].replace(/^\.\//, '');
+          const matches = staticRes.components.filter(
+            (c) => c.name === cleanName || c.id === target || c.filePath === targetPath
           );
-          const targetFile = matchedComp?.filePath || target;
-          const directlyAffected = importersOf.get(targetFile) || [];
-          const indirectlyAffected: string[] = [];
-          for (const f of directlyAffected) {
-            for (const parent of importersOf.get(f) || []) {
-              if (!directlyAffected.includes(parent) && !indirectlyAffected.includes(parent)) {
-                indirectlyAffected.push(parent);
-              }
+          const isProjectFile = (() => {
+            try {
+              return Boolean(targetPath) && fs.statSync(path.join(rootDir, targetPath)).isFile();
+            } catch {
+              return false;
             }
-          }
-          const safeComponents = Array.from(
-            new Set(
-              staticRes.components
-                .filter(
-                  (c) =>
-                    c.filePath !== targetFile &&
-                    !directlyAffected.includes(c.filePath) &&
-                    !indirectlyAffected.includes(c.filePath)
-                )
-                .map((c) => c.name)
-            )
-          );
+          })();
+          const targetFiles = matches.length > 0
+            ? Array.from(new Set(matches.map((c) => c.filePath)))
+            : isProjectFile ? [targetPath] : [];
+          const found = targetFiles.length > 0;
+          const targetFile = targetFiles[0] ?? targetPath;
+          const { direct: directlyAffected, indirect: indirectlyAffected } = importersOfFiles(graph, targetFiles);
+
+          // "Nobody imports it" is only a fact when every import was resolved.
+          const incompleteReasons = [
+            ...(found ? [] : [`'${target}' was not found in the scanned files`]),
+            ...(graph.unresolved.length > 0
+              ? [
+                  `${graph.unresolved.length} import(s) could not be resolved (${graph.unresolved
+                    .slice(0, 3)
+                    .map((entry) => `${entry.file}: ${entry.specifier}`)
+                    .join(', ')}${graph.unresolved.length > 3 ? ', ...' : ''})`,
+                ]
+              : []),
+            ...(staticRes.routes.some((r) => targetFiles.includes(r.filePath))
+              ? [`${targetFile} is a route file that the router loads by path`]
+              : []),
+            ...graph.gaps,
+          ];
+          const complete = incompleteReasons.length === 0;
+          const affected = new Set([...targetFiles, ...directlyAffected, ...indirectlyAffected]);
+          const safeComponents = complete
+            ? Array.from(new Set(staticRes.components.filter((c) => !affected.has(c.filePath)).map((c) => c.name)))
+            : [];
+          const incompleteNote = `the analysis is incomplete: ${incompleteReasons.join('; ')}`;
           const recommendation =
             directlyAffected.length > 0
-              ? `Modify with care: ${directlyAffected.length} direct importer(s) affected (${directlyAffected.join(', ')}).`
-              : `Safe: no direct importers found for '${target}'.`;
+              ? `Modify with care: ${directlyAffected.length} direct importer(s) affected (${directlyAffected.join(', ')}).${
+                  complete ? '' : ` There may be more; ${incompleteNote}.`
+                }`
+              : complete
+                ? `Safe: no direct importers found for '${target}' in ${graph.scannedFiles} scanned file(s).`
+                : `Unknown: no importer of '${target}' was found, but ${incompleteNote}. Check its usages before editing.`;
           const matchingContracts = contracts.filter((c) => c.componentId === cleanName);
           const impactObj = {
             target,
@@ -2237,11 +2335,14 @@ function digestIgnoredPatterns(rootDir: string): {
               ...indirectlyAffected.map((file) => ({ file, symbol: '', reason: 'indirect' })),
             ],
             breakingRisk:
-              directlyAffected.length === 0 ? 'low' : directlyAffected.length <= 3 ? 'medium' : 'high',
+              directlyAffected.length === 0
+                ? complete ? 'low' : 'unknown'
+                : directlyAffected.length <= 3 ? 'medium' : 'high',
             safeComponents,
+            analysis: { complete, scannedFiles: graph.scannedFiles, ...(complete ? {} : { incompleteReasons }) },
             recommendation,
             contracts: matchingContracts,
-            observed: directlyAffected.length > 0 || Boolean(matchedComp),
+            observed: found,
             evidence: {
               provenance: 'static' as const,
               sourceAdapter: profile.sourceAdapter,
@@ -2258,7 +2359,7 @@ function digestIgnoredPatterns(rootDir: string): {
         if (query === 'dependencies') {
           const graphObj: Record<string, string[]> = {};
           const yamlLines = [`${profile.framework}_dependency_graph:`];
-          for (const [file, deps] of importersOf.entries()) {
+          for (const [file, deps] of graph.importersOf.entries()) {
             graphObj[file] = deps;
             yamlLines.push(`  - file: ${file}`);
             yamlLines.push(`    importedBy: [${deps.join(', ')}]`);
@@ -2429,7 +2530,8 @@ function digestIgnoredPatterns(rootDir: string): {
             'Workspace policy explicitly prohibits mutations (.tokensafe/oumv.json: permissions.mutate=false)'
           );
         }
-        const editItems: any[] = Array.isArray(params?.edits) && params.edits.length > 0 ? params.edits : [params];
+        const isBatch = Array.isArray(params?.edits) && params.edits.length > 0;
+        const editItems: any[] = isBatch ? params.edits : [params];
         if (editItems.length > 16) {
           return rpcError(id, ERR_VALIDATION_FAILED, 'VALIDATION_FAILED: batch must hold 1..16 items', {
             reason: 'batch_size',
@@ -2454,10 +2556,11 @@ function digestIgnoredPatterns(rootDir: string): {
             });
           }
           const expectedVersion = item?.expectedVersion;
-          const replacement = item?.replacement ?? item?.source ?? '';
           if (!relPath) {
             return rpcError(id, ERR_INVALID_PARAMS, 'path is required');
           }
+          // A batch is staged as a whole below, by the code that applies it.
+          if (isBatch) continue;
           if (!['replace', 'create', 'symbol', 'delete', 'rename', 'patch'].includes(mode)) {
             return rpcError(id, -32006, `UNSUPPORTED_CAPABILITY: unknown preview mode ${JSON.stringify(mode)}`);
           }
@@ -2467,10 +2570,12 @@ function digestIgnoredPatterns(rootDir: string): {
           } catch (err: any) {
             return rpcError(id, ERR_SECURITY, err.message);
           }
-          const exists = fs.existsSync(resolved) && fs.statSync(resolved).isFile();
-          const currentBytes = exists ? fs.readFileSync(resolved) : Buffer.alloc(0);
-          const currentText = exists ? currentBytes.toString('utf-8') : '';
-          const currentVersion = exists ? 'sha256:' + crypto.createHash('sha256').update(currentBytes).digest('hex') : '';
+          const exists = fs.existsSync(resolved);
+          if (exists && mode !== 'create' && !fs.statSync(resolved).isFile()) {
+            return rpcError(id, ERR_VALIDATION_FAILED, `VALIDATION_FAILED: target is not a regular file: ${relPath}`, {
+              reason: 'not_a_file',
+            });
+          }
           if (mode === 'create') {
             if (expectedVersion) {
               return rpcError(id, ERR_VALIDATION_FAILED, 'VALIDATION_FAILED: expectedVersion must be omitted for mode=create', {
@@ -2487,15 +2592,8 @@ function digestIgnoredPatterns(rootDir: string): {
           } else if (!exists) {
             return rpcError(id, ERR_RESOURCE_NOT_FOUND, `File not found: ${relPath}`);
           }
-          let syntaxCheck: Record<string, string> = { status: 'skipped', tool: '@babel/parser' };
-          if (mode !== 'delete' && mode !== 'rename') {
-            try {
-              validateSource(resolved, String(replacement));
-              syntaxCheck = { status: 'passed', tool: '@babel/parser' };
-            } catch (err: any) {
-              return rpcError(id, ERR_SYNTAX, `SYNTAX_ERROR: pre-flight parse failed: ${err.message}`);
-            }
-          }
+          const currentBytes = exists ? fs.readFileSync(resolved) : Buffer.alloc(0);
+          const currentVersion = exists ? computeContentVersion(currentBytes) : '';
           if (mode !== 'create') {
             if (!expectedVersion || typeof expectedVersion !== 'string') {
               return rpcError(id, ERR_VALIDATION_FAILED, 'VALIDATION_FAILED: expectedVersion is required to preview an edit of an existing file', {
@@ -2511,16 +2609,40 @@ function digestIgnoredPatterns(rootDir: string): {
               });
             }
           }
-          const newVersion = 'sha256:' + crypto.createHash('sha256').update(String(replacement)).digest('hex');
+          if (mode === 'delete' || mode === 'rename') {
+            const move = checkRemoval(mode, item, resolved);
+            if (!move.ok) return rpcError(id, move.code, move.message, move.data);
+            if (move.target && fs.existsSync(move.target)) {
+              return rpcError(id, ERR_CONFLICT, 'CONFLICT_DETECTED: rename target already exists', { reason: 'target_exists' });
+            }
+            previews.push({
+              path: relPath,
+              mode,
+              unchanged: false,
+              currentVersion,
+              syntaxCheck: { status: 'skipped' },
+              wouldApply: true,
+            });
+            continue;
+          }
+          const rendered = renderEdit(mode, item, resolved, relPath, currentBytes);
+          if (!rendered.ok) return rpcError(id, rendered.code, rendered.message, rendered.data);
           previews.push({
             path: relPath,
             mode,
-            unchanged: currentText === String(replacement),
+            unchanged: exists && rendered.bytes.equals(currentBytes),
             ...(exists ? { currentVersion } : {}),
-            newVersion,
-            syntaxCheck,
+            newVersion: computeContentVersion(rendered.bytes),
+            syntaxCheck: { status: rendered.syntaxChecked ? 'passed' : 'skipped', tool: '@babel/parser' },
             wouldApply: true,
           });
+        }
+        if (isBatch) {
+          const batch = previewEditBatch(batchOptions(editItems));
+          if (!batch.ok) return rpcError(id, batch.code, batch.message, batch.data);
+          for (const staged of batch.edits) {
+            previews.push({ ...staged, syntaxCheck: { status: 'passed', tool: '@babel/parser' }, wouldApply: true });
+          }
         }
         return rpcSuccess(id, { status: 'PREVIEW', applied: false, previews });
       }
@@ -2799,14 +2921,7 @@ function digestIgnoredPatterns(rootDir: string): {
               { reason: 'verify_not_batchable' }
             );
           }
-          const batch = await applyEditBatchAsync({
-            rootDir,
-            edits: params.edits,
-            resolvePath: (rel) => validateProjectPath(rel, rootDir),
-            syntaxCheck: (text, _rel, absolute) => {
-              validateSource(absolute, text);
-            },
-          });
+          const batch = await applyEditBatchAsync(batchOptions(params.edits));
           if (!batch.ok) return rpcError(id, batch.code, batch.message, batch.data);
           return editRespond(batch.result);
         }
@@ -2846,9 +2961,6 @@ function digestIgnoredPatterns(rootDir: string): {
 
         // create mode (spec §4.3): new file, no expectedVersion, never an overwrite.
         if (mode === 'create') {
-          if (typeof newSource !== 'string' || newSource.length === 0) {
-            return rpcError(id, ERR_INVALID_PARAMS, 'replacement is required for mode=create');
-          }
           if (expectedVersion) {
             return rpcError(
               id,
@@ -2857,22 +2969,14 @@ function digestIgnoredPatterns(rootDir: string): {
               { reason: 'create_forbids_version' }
             );
           }
-          const leak = checkSecretLeak(newSource);
-          if (leak.hasLeak) {
-            return rpcError(id, ERR_SECURITY, `SECURITY_VIOLATION: ${leak.reason}`, { reason: 'secret_leak' });
-          }
-          try {
-            validateSource(resolved, newSource);
-          } catch (err: any) {
-            return rpcError(id, ERR_SYNTAX, `SYNTAX_ERROR: pre-flight parse failed: ${err.message}`);
-          }
+          const rendered = renderEdit(mode, params, resolved, relPath, Buffer.alloc(0));
+          if (!rendered.ok) return rpcError(id, rendered.code, rendered.message, rendered.data);
           const createOutcome = await withFileLock(resolved, () => {
             if (fs.existsSync(resolved)) {
               return { ok: false as const, error: rpcError(id, ERR_CONFLICT, 'CONFLICT_DETECTED: file already exists; use mode=replace with its version', { reason: 'file_exists' }) };
             }
-            const buf = Buffer.from(newSource, 'utf-8');
-            writeFileAtomic(resolved, buf);
-            return { ok: true as const, version: computeContentVersion(buf) };
+            writeFileAtomic(resolved, rendered.bytes);
+            return { ok: true as const, version: computeContentVersion(rendered.bytes) };
           });
           if (!createOutcome.ok) return createOutcome.error;
           return editRespond(
@@ -2914,12 +3018,6 @@ function digestIgnoredPatterns(rootDir: string): {
                 }),
               };
             }
-            let currentText: string;
-            try {
-              currentText = decodeUtf8Fatal(currentBytes);
-            } catch {
-              return { ok: false as const, error: rpcError(id, ERR_VALIDATION_FAILED, `VALIDATION_FAILED: file is not valid UTF-8: ${relPath}`, { reason: 'invalid_utf8' }) };
-            }
             if (expectedVersion !== currentVersion) {
               return {
                 ok: false as const,
@@ -2929,25 +3027,10 @@ function digestIgnoredPatterns(rootDir: string): {
                 }),
               };
             }
-            const patchedHunks = applyPatchHunks(currentText, hunks);
-            if (!patchedHunks.ok) {
-              return { ok: false as const, error: rpcError(id, patchedHunks.code, patchedHunks.message, patchedHunks.data) };
-            }
-            const text = patchedHunks.text;
-            const leak = checkSecretLeak(text);
-            if (leak.hasLeak) {
-              return { ok: false as const, error: rpcError(id, ERR_SECURITY, `SECURITY_VIOLATION: ${leak.reason}`, { reason: 'secret_leak' }) };
-            }
-            try {
-              validateSource(resolved, text);
-            } catch (err: any) {
-              return { ok: false as const, error: rpcError(id, ERR_SYNTAX, `SYNTAX_ERROR: pre-flight parse failed: ${err.message}`) };
-            }
-            const hadBom = currentBytes.length >= 3 && currentBytes[0] === 0xef && currentBytes[1] === 0xbb && currentBytes[2] === 0xbf;
-            const outText = hadBom && !text.startsWith('\uFEFF') ? `\uFEFF${text}` : text;
-            const outBuf = Buffer.from(outText, 'utf-8');
-            writeFileAtomic(resolved, outBuf, stat.mode & 0o777);
-            return { ok: true as const, version: computeContentVersion(outBuf), relocated: patchedHunks.relocated };
+            const rendered = renderEdit(mode, params, resolved, relPath, currentBytes);
+            if (!rendered.ok) return { ok: false as const, error: rpcError(id, rendered.code, rendered.message, rendered.data) };
+            writeFileAtomic(resolved, rendered.bytes, stat.mode & 0o777);
+            return { ok: true as const, version: computeContentVersion(rendered.bytes), relocated: rendered.relocated };
           });
           if (!patchOutcome.ok) return patchOutcome.error;
           return editRespond(
@@ -2963,11 +3046,8 @@ function digestIgnoredPatterns(rootDir: string): {
         }
 
         if (mode === 'delete') {
-          if (newSource !== undefined && String(newSource) !== '') {
-            return rpcError(id, ERR_VALIDATION_FAILED, 'VALIDATION_FAILED: replacement must be omitted for mode=delete', {
-              reason: 'replacement_forbidden',
-            });
-          }
+          const removal = checkRemoval(mode, params, resolved);
+          if (!removal.ok) return rpcError(id, removal.code, removal.message, removal.data);
           const deleteOutcome = await withFileLock(resolved, () => {
             if (!fs.existsSync(resolved)) {
               return { ok: false as const, error: rpcError(id, ERR_RESOURCE_NOT_FOUND, `File not found: ${relPath}`) };
@@ -3009,27 +3089,9 @@ function digestIgnoredPatterns(rootDir: string): {
 
         if (mode === 'rename') {
           const renameTo = String(params?.renameTo || '').trim();
-          if (!renameTo) {
-            return rpcError(id, ERR_VALIDATION_FAILED, 'VALIDATION_FAILED: renameTo is required for mode=rename', {
-              reason: 'rename_to_required',
-            });
-          }
-          if (newSource !== undefined && String(newSource) !== '') {
-            return rpcError(id, ERR_VALIDATION_FAILED, 'VALIDATION_FAILED: replacement must be omitted for mode=rename', {
-              reason: 'replacement_forbidden',
-            });
-          }
-          let target: string;
-          try {
-            target = validateProjectPath(renameTo, rootDir);
-          } catch (err: any) {
-            return rpcError(id, ERR_SECURITY, err.message);
-          }
-          if (target === resolved) {
-            return rpcError(id, ERR_CONFLICT, 'CONFLICT_DETECTED: rename target equals source path', {
-              reason: 'target_exists',
-            });
-          }
+          const removal = checkRemoval(mode, params, resolved);
+          if (!removal.ok) return rpcError(id, removal.code, removal.message, removal.data);
+          const target = removal.target!;
           const [firstLock, secondLock] = [resolved, target].sort();
           const renameOutcome = await withFileLock(firstLock, () =>
             withFileLock(secondLock, () => {
@@ -3090,14 +3152,6 @@ function digestIgnoredPatterns(rootDir: string): {
 
         if (mode === 'symbol') {
           const symbol = String(params?.symbol || '').trim();
-          if (!symbol) {
-            return rpcError(id, ERR_VALIDATION_FAILED, 'VALIDATION_FAILED: symbol is required for mode=symbol', {
-              reason: 'symbol_required',
-            });
-          }
-          if (typeof newSource !== 'string' || newSource.length === 0) {
-            return rpcError(id, ERR_INVALID_PARAMS, 'replacement is required for mode=symbol');
-          }
           const symbolOutcome = await withFileLock(resolved, () => {
             if (!fs.existsSync(resolved)) {
               return { ok: false as const, error: rpcError(id, ERR_RESOURCE_NOT_FOUND, `File not found: ${relPath}`) };
@@ -3118,36 +3172,8 @@ function digestIgnoredPatterns(rootDir: string): {
                 }),
               };
             }
-            let current: string;
-            try {
-              current = decodeUtf8Fatal(currentBytes);
-            } catch {
-              return { ok: false as const, error: rpcError(id, ERR_VALIDATION_FAILED, `VALIDATION_FAILED: file is not valid UTF-8: ${relPath}`, { reason: 'invalid_utf8' }) };
-            }
-            const range = extractSymbol(current, symbol);
-            if (!range) {
-              const available = listSymbolNames(current, 25);
-              const hint = available.length ? ` (available: ${available.join(', ')})` : '';
-              return {
-                ok: false as const,
-                error: rpcError(
-                  id,
-                  ERR_RESOURCE_NOT_FOUND,
-                  `RESOURCE_NOT_FOUND: symbol ${JSON.stringify(symbol)} not found${hint}`,
-                  available.length ? { availableSymbols: available } : undefined
-                ),
-              };
-            }
-            const patched = replaceLinesAt(current, range.startLine, range.endLine, newSource);
-            const leak = checkSecretLeak(patched);
-            if (leak.hasLeak) {
-              return { ok: false as const, error: rpcError(id, ERR_SECURITY, `SECURITY_VIOLATION: ${leak.reason}`, { reason: 'secret_leak' }) };
-            }
-            try {
-              validateSource(resolved, patched);
-            } catch (err: any) {
-              return { ok: false as const, error: rpcError(id, ERR_SYNTAX, `SYNTAX_ERROR: pre-flight parse failed: ${err.message}`) };
-            }
+            const rendered = renderEdit(mode, params, resolved, relPath, currentBytes);
+            if (!rendered.ok) return { ok: false as const, error: rpcError(id, rendered.code, rendered.message, rendered.data) };
             let backupPath: string | undefined;
             try {
               const backupDir = ensureBackupDir(getOutOfRepoBackupDir(rootDir));
@@ -3158,11 +3184,8 @@ function digestIgnoredPatterns(rootDir: string): {
             } catch {
               backupPath = undefined;
             }
-            const hadBom = currentBytes.length >= 3 && currentBytes[0] === 0xef && currentBytes[1] === 0xbb && currentBytes[2] === 0xbf;
-            const outText = hadBom && !patched.startsWith('\uFEFF') ? `\uFEFF${patched}` : patched;
-            const outBuf = Buffer.from(outText, 'utf-8');
-            writeFileAtomic(resolved, outBuf, stat.mode & 0o777);
-            return { ok: true as const, version: computeContentVersion(outBuf), backupPath };
+            writeFileAtomic(resolved, rendered.bytes, stat.mode & 0o777);
+            return { ok: true as const, version: computeContentVersion(rendered.bytes), backupPath };
           });
           if (!symbolOutcome.ok) return symbolOutcome.error;
           return editRespond(
@@ -3194,25 +3217,14 @@ function digestIgnoredPatterns(rootDir: string): {
                 `CONFLICT_DETECTED: File was modified concurrently. Expected version '${expectedVersion}', but disk version is '${currentVersion}'. Re-inspect before retrying.`
               );
             }
-            const leak = checkSecretLeak(newSource);
-            if (leak.hasLeak) {
-              throw new Error(`SECURITY_VIOLATION: ${leak.reason}`);
-            }
-            if (/\.(tsx?|jsx?)$/.test(resolved)) {
-              try {
-                validateSource(resolved, newSource);
-              } catch (err: any) {
-                throw new Error(`SYNTAX_ERROR: TypeScript/JSX parse failed: ${err?.message ?? err}`);
-              }
-            }
+            const rendered = renderEdit(mode, params, resolved, relPath, currentBytes);
+            if (!rendered.ok) throw Object.assign(new Error(rendered.message), rendered);
             let backupPath: string | undefined;
             const backupDir = ensureBackupDir(getOutOfRepoBackupDir(rootDir));
             const unique = `${Date.now()}.${process.pid}.${crypto.randomBytes(6).toString('hex')}`;
             backupPath = path.join(backupDir, `${path.basename(resolved)}.${unique}.bak`);
             writeFileAtomic(backupPath, currentBytes, 0o600);
-            const hadBom = currentBytes.length >= 3 && currentBytes[0] === 0xef && currentBytes[1] === 0xbb && currentBytes[2] === 0xbf;
-            const outText = hadBom && !newSource.startsWith('\uFEFF') ? `\uFEFF${newSource}` : newSource;
-            const payloadBytes = Buffer.from(outText, 'utf-8');
+            const payloadBytes = rendered.bytes;
             writeFileAtomic(resolved, payloadBytes, existingMode);
             const writtenBytes = fs.readFileSync(resolved);
             if (!writtenBytes.equals(payloadBytes)) {
@@ -3253,8 +3265,8 @@ function digestIgnoredPatterns(rootDir: string): {
           if (err instanceof PathJailError) {
             return rpcError(id, err.code, err.message, { reason: err.reason });
           }
-          if (err?.code === ERR_CONFLICT || err?.code === ERR_SYNTAX || err?.code === ERR_SECURITY) {
-            return rpcError(id, err.code, String(err.message));
+          if ([ERR_CONFLICT, ERR_SYNTAX, ERR_SECURITY, ERR_INVALID_PARAMS].includes(err?.code)) {
+            return rpcError(id, err.code, String(err.message), err.data);
           }
           const msg = String(err?.message || err);
           if (msg.startsWith('CONFLICT_DETECTED')) {
@@ -3291,8 +3303,26 @@ function digestIgnoredPatterns(rootDir: string): {
     }
   };
 
+  // The replay cache is filled only after the edit finished, so a retry that arrives
+  // meanwhile waits for the first request instead of running the edit again.
+  const keyedEdits = new Map<string, Promise<unknown>>();
+  const dispatchInKeyOrder: typeof dispatchRpc = async (payload) => {
+    const isEdit = payload?.method === 'oumv/applyEdit' || payload?.method === 'oumv/mutate';
+    const key = isEdit && typeof payload.params?.idempotencyKey === 'string' ? payload.params.idempotencyKey.trim() : '';
+    if (!key) return dispatchRpc(payload);
+    const scope = `${String(payload.params.sessionId ?? 'anon')}:${key}`;
+    const run = (keyedEdits.get(scope) ?? Promise.resolve()).then(() => dispatchRpc(payload));
+    const settled = run.catch(() => undefined);
+    keyedEdits.set(scope, settled);
+    try {
+      return await run;
+    } finally {
+      if (keyedEdits.get(scope) === settled) keyedEdits.delete(scope);
+    }
+  };
+
   const handleSingleRpc = async (payload: any): Promise<{ statusCode: number; body: any }> => {
-    const out = await dispatchRpc(payload);
+    const out = await dispatchInKeyOrder(payload);
     // §2.1 (wire 1.6.0): echo params.requestId so agents can correlate replies.
     const requestId = payload?.params?.requestId;
     if (requestId && out && typeof out.body === 'object' && out.body !== null && !Array.isArray(out.body)) {

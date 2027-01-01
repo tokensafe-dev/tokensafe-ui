@@ -13,7 +13,16 @@ import crypto from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-vi.mock('@tokensafe-ui/core', () => ({ activeInstances: new Map() }));
+vi.mock('@tokensafe-ui/core', () => ({
+  activeInstances: new Map(),
+  testAction: async (_id: string, _action: string, _payload: unknown, options?: { expect?: Record<string, unknown> }) => {
+    const state: Record<string, unknown> = { count: 1 };
+    const key = Object.keys(options?.expect ?? {}).find((name) => state[name] !== options!.expect![name]);
+    return key
+      ? { status: 'failed', assertionMismatch: { key, expected: options!.expect![key], received: state[key], message: 'mismatch' } }
+      : { status: 'passed' };
+  },
+}));
 vi.mock('@tokensafe-ui/patcher', () => ({
   applyPatch: () => ({ success: true, code: 'patched' }),
 }));
@@ -103,6 +112,24 @@ describe('native RPC branch hardening', () => {
       expect(res.statusCode, String(body.method)).toBe(403);
       expect(JSON.parse(res.body).id, String(body.method)).toBe(body.id);
     }
+  });
+
+  it('evaluates expect.state and reports the assertions it cannot run', async () => {
+    const rpc = mount(tokensafeUi({ requireAuth: false }));
+    const verify = async (expected?: Record<string, unknown>) => {
+      const params = { target: 'App', action: 'inc', ...(expected ? { expect: expected } : {}) };
+      return JSON.parse((await callHttp(rpc, { body: { jsonrpc: '2.0', id: 7, method: 'oumv/verify', params } })).body).result;
+    };
+
+    const failed = await verify({ state: { count: 2 } });
+    expect(failed.status).toBe('failed');
+    expect(failed.assertionStatus).toBe('failed');
+    expect(failed.assertionMismatches).toEqual([
+      { path: 'state.count', op: 'eq', expected: 2, received: 1, message: 'mismatch' },
+    ]);
+    expect((await verify({ state: { count: 1 } })).assertionStatus).toBe('passed');
+    expect((await verify({ state: { count: 1 }, statusCode: 200 })).assertionStatus).toBe('not_checked');
+    expect(await verify()).not.toHaveProperty('assertionStatus');
   });
 
   it('requires expectedVersion for existing files and applies atomically', async () => {

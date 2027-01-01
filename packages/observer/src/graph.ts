@@ -204,13 +204,14 @@ export function buildDependencyGraph(): DependencyGraph {
       }
 
       const allAffected = new Set([...directlyAffected, ...indirectlyAffected]);
-      const safeComponents = Object.keys(components).filter((id) => !allAffected.has(id));
+      // A target that matched nothing says nothing about the other components.
+      const safeComponents = allAffected.size > 0 ? Object.keys(components).filter((id) => !allAffected.has(id)) : [];
 
       const directList = Array.from(directlyAffected);
       const indirectList = Array.from(indirectlyAffected);
       const blastDepth = paths.reduce((max, p) => Math.max(max, p.split(' -> ').length), 1);
 
-      let recommendation = `Target '${target}' is not bound to any active components. Safe to introduce or edit.`;
+      let recommendation = `Unknown: '${target}' does not match an active component or state key, so its impact was not analyzed. Check the name and its usages before editing.`;
       if (directList.length > 0) {
         recommendation = `Editing '${target}' directly impacts: [${directList.join(', ')}]`;
         if (indirectList.length > 0) {

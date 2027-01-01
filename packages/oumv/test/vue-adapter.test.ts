@@ -272,6 +272,10 @@ describe('@tokensafe-ui/oumv - Vue Runtime Adapter (wire 1.5.0)', () => {
     expect(impact.impact!.directlyAffected).toContain('header');
     expect(impact.impact!.indirectlyAffected).toContain('app');
 
+    const undeclared = await adapter.understand({ query: 'impact', target: 'app' });
+    expect(undeclared.impact!.breakingRisk).toBe('unknown');
+    expect(undeclared.impact!.summary).toMatch(/^Unknown/);
+
     const causality = await adapter.understand({ query: 'causality', target: 'avatar' });
     expect(causality.query).toBe('causality');
     expect(causality.causality!.observed).toBe(false);
